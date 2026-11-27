@@ -22,6 +22,7 @@
 // ============================================================
 // IMPORTS
 // ============================================================
+import { isAetTest, showAetResult } from "./workout/aetResult.js";
 import {
   $,
   FTP_RANGE,
@@ -38,6 +39,7 @@ import {
   telemetry,
   workout,
   formatTime,
+  inDemo,
 } from "./state.js";
 import { initShortcuts } from "./shortcuts.js";
 import { withBusy, hideModal, log, showModal } from "./ui/ui.js";
@@ -68,7 +70,7 @@ import {
   skipToNextInterval,
   endFtpTest,
   ftpTestRunning,
-} from "./workout.js";
+} from "./workout/workout.js";
 import {
   connectDevice,
   generateDemoData,
@@ -403,8 +405,8 @@ function showFtpResult() {
   }
   const ftp = clamp(r.ftp, FTP_RANGE.min, FTP_RANGE.max);
   showModal(
-    "FTP ramp result",
-    `Best 1-minute power ${r.watts} W (interval ${r.segment}). 75% of that is ${ftp} W. Your FTP is currently ${workout.ftp} W.`,
+    inDemo() ? "FTP ramp result (demo data)" : "FTP ramp result",
+    `Best 1-minute power ${r.watts} W (interval ${r.segment}). 75% of that is ${ftp} W. Your FTP is currently ${workout.ftp} W. ${inDemo() ? "Demo data: this will not change your real FTP." : ""}`,
     {
       label: `Set FTP to ${ftp} W`,
       dismissLabel: "Keep current FTP",
@@ -424,6 +426,7 @@ $("btnNextInterval").addEventListener("click", () => {
 });
 
 $("btn-end-ride").addEventListener("click", () => {
+  const wasAet = isAetTest();
   if (!telemetry.fullRideLog.length) {
     showModal("No ride yet", "Nothing has been recorded.");
     return;
@@ -435,6 +438,7 @@ $("btn-end-ride").addEventListener("click", () => {
   log("Ride ended.", "info");
 
   if (wasTest) showFtpResult();
+  else if (wasAet) showAetResult();
   else
     showModal(
       "Ride ended",
@@ -579,6 +583,38 @@ if (!navigator.bluetooth) {
   );
 }
 
+// ---- Test speed (test mode only) ----
+let testSpeed = testMode
+  ? clamp(Number(store.get("testSpeed", 1)) || 1, 1, 20)
+  : 1;
+const realNow = Date.now.bind(Date);
+let simBase = realNow();
+let realBase = simBase;
+if (testMode) Date.now = () => simBase + (realNow() - realBase) * testSpeed;
+
+let tickTimer = null;
+function restartTicks() {
+  clearInterval(tickTimer);
+  tickTimer = setInterval(tick, 1000 / testSpeed);
+}
+
+function setTestSpeed(value) {
+  const next = clamp(Number(value) || 1, 1, 20);
+  simBase = Date.now(); // keep the clock continuous across the change
+  realBase = realNow();
+  testSpeed = next;
+  store.set("testSpeed", next);
+  $("testSpeedInput").value = next;
+  restartTicks();
+  log("Test speed x" + next + ".", "warning");
+}
+
+$("testSpeedWrap").classList.toggle("is-hidden", !testMode);
+$("testSpeedInput").value = testSpeed;
+$("testSpeedInput").addEventListener("change", (e) =>
+  setTestSpeed(e.target.value),
+);
+
 let lastTickAt = Date.now();
 
 /**
@@ -612,5 +648,5 @@ function tick() {
 }
 
 initShortcuts();
-setInterval(tick, 1000);
+restartTicks();
 if (testMode) startDemo();

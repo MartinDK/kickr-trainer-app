@@ -4,11 +4,12 @@
 
 ## TODO :
 
+1. Interval drift table name isn't changing when running a test. e.g Interval drift - should change to FTP Ramp Test
 1. Screen Wake Lock API: Added automatic screen wake lock acquisition upon starting workout playback, with a visibility listener to re-acquire the lock if returning to the tab.
-2. Drift-Free High-Precision Timer Loop: Replaced standard setInterval ticking with a requestAnimationFrame loop synced against performance.now().
-3. 1Hz CSV & Data Logging Protection: Updated recordSample() to prevent duplicate logs per second and align telemetry samples to actual elapsed workout seconds.
-4. Show a ride summary when clicking send to **intervals.icu**
-5. Rider profile - training history (Maybe scraped from intervals api).
+1. Drift-Free High-Precision Timer Loop: Replaced standard setInterval ticking with a requestAnimationFrame loop synced against performance.now().
+1. 1Hz CSV & Data Logging Protection: Updated recordSample() to prevent duplicate logs per second and align telemetry samples to actual elapsed workout seconds.
+1. Show a ride summary when clicking send to **intervals.icu**
+1. Rider profile - training history (Maybe scraped from intervals api).
 
 ## Fixed
 

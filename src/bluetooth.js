@@ -1,6 +1,7 @@
 // bluetooth.js — Web Bluetooth connections, packet parsing, and demo data generator
 import { renderDriftTable } from "./drift.js";
 import { pushDfaSample, dfaVerdict } from "./dfaZone.js";
+import { testStatus } from "./workout/testState.js";
 import {
   $,
   CHARACTERISTIC,
@@ -23,6 +24,7 @@ import {
   updateInterval,
   updateTargetDeviation,
   updateDfaVerdict,
+  updateTestBadges,
 } from "./ui/cockpit.js";
 import {
   sendActiveTarget,
@@ -34,7 +36,7 @@ import {
   applyWorkoutTarget,
   intervalPosition,
   workoutValueAt,
-} from "./workout.js";
+} from "./workout/workout.js";
 import { currentDfaAlpha1, renderHrv } from "./hrv.js";
 import { drawPowerChart } from "./charts.js";
 import { renderPowerMetrics, updatePowerMetrics } from "./metrics.js";
@@ -545,7 +547,11 @@ export function renderLive(now = Date.now()) {
     }
   }
 
+  const status = testStatus(intervalPosition());
+  if (status) intervalLabelText = status.label;
+
   updateInterval(intervalElapsed, intervalTotal, intervalLabelText);
+  updateTestBadges();
   renderPowerMetrics();
   renderHrv(now);
   drawPowerChart();
@@ -628,6 +634,49 @@ function demoRiderPower() {
   return clamp(170 + value * 18, 40, 450);
 }
 
+// Demo rider model, from a real AeT ride: pedal watts -> DFA a1.
+const DEMO_A1_BY_POWER = [
+  [100, 1.3],
+  [140, 1.26],
+  [148.5, 1.23],
+  [160.8, 0.91],
+  [169.8, 0.77],
+  [181.5, 0.75],
+  [192.9, 0.62],
+  [213, 0.49],
+  [260, 0.42],
+];
+// AR(1) coefficient that produces a given a1 on 4-16 beat boxes (measured by simulation).
+const DEMO_PHI_BY_A1 = [
+  [0.37, -0.4],
+  [0.47, -0.2],
+  [0.58, 0],
+  [0.71, 0.2],
+  [0.85, 0.4],
+  [1.03, 0.6],
+  [1.23, 0.8],
+  [1.3, 0.85],
+];
+const DEMO_RR_SD = 10; // ms, spread of the beat-to-beat noise
+
+function lookup(table, x) {
+  if (x <= table[0][0]) return table[0][1];
+  for (let i = 1; i < table.length; i++) {
+    if (x <= table[i][0]) {
+      const [x0, y0] = table[i - 1];
+      const [x1, y1] = table[i];
+      return y0 + ((y1 - y0) * (x - x0)) / (x1 - x0);
+    }
+  }
+  return table[table.length - 1][1];
+}
+
+function gaussian() {
+  let u = 0;
+  while (u === 0) u = Math.random();
+  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * Math.random());
+}
+
 export function generateDemoData(now) {
   const isDemo = (kind) =>
     devices[kind].state === "connected" && devices[kind].demo;
@@ -639,6 +688,24 @@ export function generateDemoData(now) {
       Math.max(0, Math.round(riderPower + (Math.random() - 0.5) * 12)),
     );
   }
+  if (isDemo("hr")) {
+    countPacket();
+    const pedalW = riderPower * 1.02; // matches the demo pedal reading
+    const settledHeartRate = clamp(40 + pedalW * 0.54, 55, 185);
+    const phi = lookup(DEMO_PHI_BY_A1, lookup(DEMO_A1_BY_POWER, pedalW));
+    demo.heartRate +=
+      (settledHeartRate - demo.heartRate) * 0.03 + (Math.random() - 0.5) * 0.4;
+    demo.beatClock += 1000;
+    const intervals = [];
+    while (demo.beatClock >= demo.nextRr) {
+      demo.beatClock -= demo.nextRr;
+      intervals.push(demo.nextRr);
+      demo.rrDrift =
+        phi * demo.rrDrift + DEMO_RR_SD * Math.sqrt(1 - phi * phi) * gaussian();
+      demo.nextRr = 60000 / demo.heartRate + demo.rrDrift;
+    }
+    recordHeartRate(Math.round(demo.heartRate), intervals);
+  }
   if (isDemo("pedals")) {
     countPacket();
     const cadence = 88 + Math.sin(now / 15000) * 4 + (Math.random() - 0.5) * 2;
@@ -647,22 +714,6 @@ export function generateDemoData(now) {
       Math.max(0, Math.round(riderPower * 1.02 + (Math.random() - 0.5) * 16)),
       cadence,
     );
-  }
-  if (isDemo("hr")) {
-    countPacket();
-    const settledHeartRate = clamp(88 + riderPower * 0.3, 60, 185);
-    demo.heartRate +=
-      (settledHeartRate - demo.heartRate) * 0.03 + (Math.random() - 0.5) * 0.4;
-    demo.beatClock += 1000;
-    const intervals = [];
-    while (demo.beatClock >= demo.nextRr) {
-      demo.beatClock -= demo.nextRr;
-      intervals.push(demo.nextRr);
-      demo.rrDrift = demo.rrDrift * 0.9 + (Math.random() - 0.5) * 6;
-      demo.nextRr =
-        60000 / demo.heartRate + demo.rrDrift + (Math.random() - 0.5) * 4;
-    }
-    recordHeartRate(Math.round(demo.heartRate), intervals);
   }
   if (
     shouldLogPackets() &&

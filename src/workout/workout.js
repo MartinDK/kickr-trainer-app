@@ -1,6 +1,7 @@
 // workout.js — .mrc/.erg file parsing, playback engine, audio cues, and CSV export
-import { resetDfaZone } from "./dfaZone.js";
-import { renderDriftTable } from "./drift.js";
+import { showAetResult } from "./aetResult.js";
+import { resetDfaZone } from "../dfaZone.js";
+import { renderDriftTable } from "../drift.js";
 import {
   $,
   clamp,
@@ -10,16 +11,17 @@ import {
   telemetry,
   workout,
   activeWorkoutMessage,
-} from "./state.js";
-import { commands, sendTrainerCommand, setTarget } from "./trainer.js";
-import { log, showModal } from "./ui/ui.js";
-import { currentFtp } from "./metrics.js";
+  inDemo,
+} from "../state.js";
+import { commands, sendTrainerCommand, setTarget } from "../trainer.js";
+import { log, showModal } from "../ui/ui.js";
+import { currentFtp } from "../metrics.js";
 import {
   playCountdownBeep,
   playIntervalChangeChime,
   playWorkoutCompleteChime,
-} from "./audio.js";
-import { drawPowerChart } from "./charts.js";
+} from "../audio.js";
+import { drawPowerChart } from "../charts.js";
 
 const DEFAULT_MESSAGE_SECONDS = 10; // used when a line has no duration
 
@@ -359,6 +361,7 @@ export function advanceWorkout(elapsedSeconds) {
     $("workoutPlayBtn").textContent = "Play Workout";
     playWorkoutCompleteChime();
     log("Workout complete. The trainer stays on the last target.", "success");
+    if (workout.goal === "aet") showAetResult();
   }
   renderWorkout();
 }
@@ -442,9 +445,11 @@ export function saveWorkoutCsv() {
   });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
-  const baseName = workout.name
-    ? workout.name.replace(/\.[^.]+$/, "") + "_ride"
-    : "training_hub_ride_" + new Date().toISOString().slice(0, 10);
+  const baseName =
+    (inDemo() ? "demo_" : "") +
+    (workout.name
+      ? workout.name.replace(/\.[^.]+$/, "") + "_ride"
+      : "training_hub_ride_" + new Date().toISOString().slice(0, 10));
   link.href = url;
   link.download = baseName + ".csv";
   document.body.appendChild(link);

@@ -500,3 +500,19 @@
   color: #fb923c;
   font-weight: 600;
 }
+.interval-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.test-badge {
+  display: inline-block;
+  padding: 0.1rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #0f172a;
+  background: #fbbf24;
+}
