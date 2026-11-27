@@ -86,11 +86,17 @@ function updateWPrimeBal(balKj, maxKj) {
     .querySelector(".progress-bar--wbal")
     .classList.toggle("is-low", frac < 0.25);
 }
-
+function updateDfaVerdict(v) {
+  const el = $("dfaVerdict");
+  if (!el) return;
+  el.textContent = v.text;
+  el.dataset.state = v.state;
+}
 export {
   formatTime,
   updateInterval,
   updateTargetDeviation,
   updateDfa,
   updateWPrimeBal,
+  updateDfaVerdict,
 };

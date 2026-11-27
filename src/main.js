@@ -37,6 +37,7 @@ import {
   store,
   telemetry,
   workout,
+  formatTime,
 } from "./state.js";
 import { initShortcuts } from "./shortcuts.js";
 import { withBusy, hideModal, log, showModal } from "./ui/ui.js";
@@ -53,6 +54,7 @@ import {
   showControlStatus,
   targetSummary,
   togglePresetEditing,
+  sendTrainerCommand,
 } from "./trainer.js";
 import {
   advanceWorkout,
@@ -64,6 +66,8 @@ import {
   setWorkoutMode,
   stopWorkout,
   skipToNextInterval,
+  endFtpTest,
+  ftpTestRunning,
 } from "./workout.js";
 import {
   connectDevice,
@@ -85,6 +89,7 @@ import {
   uploadToIntervalsIcu,
 } from "./intervals.js";
 import { renderDriftTable } from "./drift.js";
+import { isFtpTest, rampSummary } from "./rampTest.js";
 // ============================================================
 // SMALL HELPERS
 // ============================================================
@@ -389,8 +394,54 @@ $("btn-stop-workout").addEventListener("click", () => {
   stopWorkout();
   log("Workout stopped and rewound.", "info");
 });
-$("btnNextInterval").addEventListener("click", skipToNextInterval);
 
+function showFtpResult() {
+  const r = rampSummary();
+  if (!r) {
+    showModal("No result", "No full minute of power was recorded.");
+    return;
+  }
+  const ftp = clamp(r.ftp, FTP_RANGE.min, FTP_RANGE.max);
+  showModal(
+    "FTP ramp result",
+    `Best 1-minute power ${r.watts} W (interval ${r.segment}). 75% of that is ${ftp} W. Your FTP is currently ${workout.ftp} W.`,
+    {
+      label: `Set FTP to ${ftp} W`,
+      dismissLabel: "Keep current FTP",
+      run: () => {
+        $("ftpInput").value = ftp;
+        applyFtp(ftp);
+      },
+    },
+  );
+}
+
+$("btnNextInterval").addEventListener("click", () => {
+  if (ftpTestRunning()) {
+    endFtpTest();
+    showFtpResult();
+  } else skipToNextInterval();
+});
+
+$("btn-end-ride").addEventListener("click", () => {
+  if (!telemetry.fullRideLog.length) {
+    showModal("No ride yet", "Nothing has been recorded.");
+    return;
+  }
+  const wasTest = isFtpTest();
+  stopWorkout();
+  setTarget("erg", 50);
+  sendTrainerCommand(commands.erg(50), "Ride ended: ERG 50 W");
+  log("Ride ended.", "info");
+
+  if (wasTest) showFtpResult();
+  else
+    showModal(
+      "Ride ended",
+      `Time ${formatTime(ride.seconds)}, NP ${telemetry.normalizedPower ? Math.round(telemetry.normalizedPower) + " W" : "--"}, TSS ${telemetry.tss.toFixed(1)}.`,
+      { label: "Save CSV", run: saveWorkoutCsv },
+    );
+});
 // ============================================================
 // EVENT WIRING: EXPORT AND INTERVALS.ICU
 // ============================================================

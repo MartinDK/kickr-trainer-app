@@ -63,3 +63,14 @@ For tomorrow:
 
 - **Project files:** the project copy of the Builder was older than your running copy. Re-upload `workout-builder.*` if you want it to be the source of truth. `drift.js` isn't in the project at all.
 - **First step:** upload or paste `hrv.js` with the handoff, and the a1 chip can start straight away.
+
+## Future Improvements
+
+- File name to update when I generate a preset workout in workout builder.
+- Remove power dropouts for pedal power during ride from the chart
+- workout cadence targets during ride and workout builder
+- Average power (maybe)
+- Add Intervals feature to workout builder
+- Markers in the CSV file showing when a workout starts and ends - and targets
+- drift chart show power difference(Delta) between the pedals and the kicker.
+- Auto save CSV file with notification

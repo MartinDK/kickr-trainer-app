@@ -1,5 +1,6 @@
 // bluetooth.js — Web Bluetooth connections, packet parsing, and demo data generator
 import { renderDriftTable } from "./drift.js";
+import { pushDfaSample, dfaVerdict } from "./dfaZone.js";
 import {
   $,
   CHARACTERISTIC,
@@ -18,7 +19,11 @@ import {
   workout,
 } from "./state.js";
 import { countPacket, log, shouldLogPackets, showModal } from "./ui/ui.js";
-import { updateInterval, updateTargetDeviation } from "./ui/cockpit.js";
+import {
+  updateInterval,
+  updateTargetDeviation,
+  updateDfaVerdict,
+} from "./ui/cockpit.js";
 import {
   sendActiveTarget,
   setSendStatus,
@@ -605,7 +610,14 @@ export function recordHistorySample(now, elapsedSeconds = 1) {
       ? Math.round(wInfo.segmentEnd - workout.elapsed)
       : null,
   });
-  if (Math.round(ride.seconds) % 5 === 0) renderDriftTable(); // live drift, every 5 s
+  if (Math.round(ride.seconds) % 5 === 0) {
+    renderDriftTable(); // live drift, every 5 s
+    const inWarmup = pos !== null && pos.index === 1;
+    if (!inWarmup) pushDfaSample(now, currentDfaAlpha1(now));
+    updateDfaVerdict(
+      dfaVerdict(now, workout.playing ? workout.goal : "", inWarmup),
+    );
+  }
 }
 
 function demoRiderPower() {

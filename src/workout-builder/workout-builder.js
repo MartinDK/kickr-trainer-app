@@ -414,6 +414,7 @@ $("#ftp").addEventListener("input", (e) => {
 
 function build(kind) {
   const name = (W.name.trim() || "Workout").replace(/[\t\r\n]+/g, " ");
+  const desc = W.goal ? `${name} [${W.goal}]` : name;
   const file =
     name
       .replace(/[^\w\- ]+/g, "")
@@ -436,7 +437,7 @@ function build(kind) {
     "[COURSE HEADER]",
     "VERSION = 2",
     "UNITS = ENGLISH",
-    `DESCRIPTION = ${name}`,
+    `DESCRIPTION = ${desc}`,
     `FILE NAME = ${file}.${kind}`,
     ...(kind === "erg" ? [`FTP = ${W.ftp}`] : []),
     kind === "erg" ? "MINUTES\tWATTS" : "MINUTES\tPERCENT",

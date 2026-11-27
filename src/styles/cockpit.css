@@ -491,3 +491,12 @@
     transition: none;
   }
 }
+.dfa-verdict {
+  font-size: 0.85rem;
+  min-height: 1.2em;
+  color: #94a3b8;
+}
+.dfa-verdict[data-state="hard"] {
+  color: #fb923c;
+  font-weight: 600;
+}

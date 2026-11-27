@@ -266,6 +266,7 @@ export const workout = {
   points: [],
   unit: "percent",
   name: "",
+  goal: "", // Session goal from the file's DESCRIPTION, e.g "endurance"
   duration: 0,
   elapsed: 0,
   playing: false,

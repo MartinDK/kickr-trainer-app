@@ -528,6 +528,12 @@
               >
                 Reset Workout
               </button>
+              <button id="btn-end-ride"
+                        type="button"
+                        class="button button--ghost button--small"
+                        >
+                        End ride
+              </button>
               <label
                 id="workoutFileLabel"
                 class="button button--primary file-picker-button"
@@ -852,6 +858,7 @@
               <div class="dfa-zone">
                 <span id="dfaZone" class="dfa-zone-name">--</span>
                 <span id="dfaZoneNote" class="metric-note">no data</span>
+                <span id="dfaVerdict" class="dfa-verdict" data-state="none" role="status"></span>
                 <details class="dfa-info">
                   <summary aria-label="What do AeT and AnT mean?">info</summary>
                   <div class="dfa-info-panel">
