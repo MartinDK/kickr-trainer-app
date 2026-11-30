@@ -725,3 +725,141 @@ const syncMins = () => {
 };
 $("#tplType").addEventListener("change", syncMins);
 syncMins();
+
+// ---- Import from pasted .erg / .mrc text ----
+const MAX_IMPORT_STEPS = 200;
+
+function parseCourseFile(text) {
+  const pts = [],
+    msgs = [];
+  let unit = null,
+    section = null,
+    name = null;
+
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const up = line.toUpperCase();
+
+    if (up.startsWith("[")) {
+      section = up.startsWith("[COURSE DATA]")
+        ? "data"
+        : up.startsWith("[COURSE TEXT]")
+          ? "text"
+          : null;
+      continue;
+    }
+    if (section === "data") {
+      const [m, v] = line.split(/[\s,;]+/).map(Number);
+      if (Number.isFinite(m) && Number.isFinite(v) && m >= 0 && v >= 0)
+        pts.push({ t: Math.round(m * 60), v });
+    } else if (section === "text") {
+      // offset (seconds), message, optional duration
+      const m = line.match(
+        /^(\d+(?:\.\d+)?)[\t ]+(.*?)(?:[\t ]+(\d+(?:\.\d+)?))?$/,
+      );
+      if (m && m[2].trim())
+        msgs.push({ t: Math.round(+m[1]), text: m[2].trim() });
+    } else {
+      const u = up.match(/^MINUTES\s+(WATTS|PERCENT)/);
+      if (u) unit = u[1] === "WATTS" ? "watts" : "percent";
+      const d = line.match(/^DESCRIPTION\s*=\s*(.*)$/i);
+      // build() appends " [goal]" to the description, so strip it on the way back in
+      if (d) name = d[1].replace(/\s*\[[^\]]*\]\s*$/, "").trim();
+    }
+  }
+
+  pts.sort((a, b) => a.t - b.t);
+  if (pts.length < 2 || pts[pts.length - 1].t <= pts[0].t)
+    throw new Error(
+      "No usable [COURSE DATA] found. Each line needs minutes and a value, e.g. 5.00 180.",
+    );
+
+  // .erg files are watts unless the header says otherwise
+  unit ??= "watts";
+  const toPct = (v) => +(unit === "watts" ? (v / W.ftp) * 100 : v).toFixed(1);
+  const cuts = new Set(msgs.map((m) => m.t)); // don't merge steps across a message
+
+  const steps = [];
+  for (let i = 1; i < pts.length; i++) {
+    const p0 = pts[i - 1],
+      p1 = pts[i],
+      dur = p1.t - p0.t;
+    if (dur <= 0) continue; // vertical jump: the next segment carries the new value
+    const a = toPct(p0.v),
+      b = toPct(p1.v);
+    const prev = steps[steps.length - 1];
+    if (
+      a === b &&
+      prev &&
+      prev.type === "steady" &&
+      prev.a === a &&
+      !cuts.has(p0.t)
+    ) {
+      prev.dur += dur;
+      continue;
+    }
+    steps.push({
+      type: a === b ? "steady" : "ramp",
+      dur,
+      a: clamp(a, 0, 300),
+      b: clamp(b, 0, 300),
+      text: "",
+      start: p0.t,
+    });
+  }
+
+  // Attach each message to the step it falls inside
+  for (const m of msgs) {
+    const s = steps.find((s) => m.t >= s.start && m.t < s.start + s.dur);
+    if (s && !s.text) s.text = m.text.replace(/\t/g, " ").slice(0, 80);
+  }
+  steps.forEach((s) => delete s.start);
+
+  return { steps, name, unit };
+}
+
+$("#ergImport").addEventListener("click", () => {
+  const msg = $("#ergMsg");
+  try {
+    const { steps, name, unit } = parseCourseFile($("#ergText").value);
+    if (steps.length > MAX_IMPORT_STEPS)
+      throw new Error(
+        `That makes ${steps.length} steps (limit ${MAX_IMPORT_STEPS}). Simplify the file first.`,
+      );
+    if (!confirm("Replace all current steps?")) return;
+    W.steps = steps;
+    delete W.goal;
+    if (name) W.name = name;
+    renderRows();
+    msg.textContent = `Imported ${steps.length} steps (${unit === "watts" ? "watts converted to % FTP at " + W.ftp + " W" : "% FTP"}).`;
+    setTab("build");
+  } catch (err) {
+    msg.textContent = err.message;
+  }
+});
+
+// ---- Tabs on the steps card ----
+const TABS = {
+  build: ["#tabBuild", "#paneBuild"],
+  text: ["#tabText", "#paneText"],
+};
+
+function setTab(which, focus = false) {
+  for (const [k, [tab, pane]] of Object.entries(TABS)) {
+    const on = k === which;
+    $(tab).setAttribute("aria-selected", String(on));
+    $(tab).tabIndex = on ? 0 : -1;
+    $(pane).hidden = !on;
+    if (on && focus) $(tab).focus();
+  }
+  if (which === "build") update(); // chart width depends on layout, so redraw
+}
+
+Object.entries(TABS).forEach(([k, [tab]]) => {
+  $(tab).addEventListener("click", () => setTab(k));
+  $(tab).addEventListener("keydown", (e) => {
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft")
+      setTab(k === "build" ? "text" : "build", true);
+  });
+});

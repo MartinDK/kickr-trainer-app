@@ -191,17 +191,64 @@
       </section>
 
       <section class="card">
-        <div class="head lbl">
-          <span>#</span><span>Type</span><span>Min</span><span>Sec</span
-          ><span>Start %</span><span>End %</span><span>Zone</span
-          ><span>Message</span><span></span>
-        </div>
-        <div id="rows"></div>
-        <div class="bar" style="margin-top: 12px">
-          <button id="add">+ Add step</button>
-          <span class="note"
-            >Duration as m:ss or minutes. Values are % of FTP.</span
+        <div class="tabs" role="tablist" aria-label="How to enter intervals">
+          <button
+            type="button"
+            class="tab"
+            id="tabBuild"
+            role="tab"
+            aria-selected="true"
+            aria-controls="paneBuild"
           >
+            Builder
+          </button>
+          <button
+            type="button"
+            class="tab"
+            id="tabText"
+            role="tab"
+            aria-selected="false"
+            aria-controls="paneText"
+            tabindex="-1"
+          >
+            Paste .erg / .mrc text
+          </button>
+        </div>
+
+        <div id="paneBuild" role="tabpanel" aria-labelledby="tabBuild">
+          <div class="head lbl">
+            <span>#</span><span>Type</span><span>Min</span><span>Sec</span
+            ><span>Start %</span><span>End %</span><span>Zone</span
+            ><span>Message</span><span></span>
+          </div>
+          <div id="rows"></div>
+          <div class="bar" style="margin-top: 12px">
+            <button id="add">+ Add step</button>
+            <span class="note"
+              >Duration as m:ss or minutes. Values are % of FTP.</span
+            >
+          </div>
+        </div>
+
+        <div id="paneText" role="tabpanel" aria-labelledby="tabText" hidden>
+          <textarea
+            id="ergText"
+            rows="10"
+            spellcheck="false"
+            aria-label=".erg or .mrc text"
+            style="
+              width: 100%;
+              font-family: ui-monospace, Menlo, Consolas, monospace;
+            "
+            placeholder="[COURSE HEADER]&#10;VERSION = 2&#10;UNITS = ENGLISH&#10;DESCRIPTION = My workout&#10;MINUTES&#9;WATTS&#10;[END COURSE HEADER]&#10;[COURSE DATA]&#10;0.00&#9;120&#10;10.00&#9;180&#10;[END COURSE DATA]"
+          ></textarea>
+          <div class="bar" style="margin-top: 12px">
+            <button id="ergImport" class="primary">Import as steps</button>
+            <span class="note" id="ergMsg">
+              Replaces all steps. Watts are converted to % FTP using the FTP
+              above.
+            </span>
+          </div>
         </div>
       </section>
       <section class="card bar">
@@ -227,6 +274,7 @@
           AeT use the FTP above.</span
         >
       </section>
+
       <section class="card bar">
         <button class="primary" data-export="mrc">Download .mrc (% FTP)</button>
         <button data-export="erg">Download .erg (watts)</button>
