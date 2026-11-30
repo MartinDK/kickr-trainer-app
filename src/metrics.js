@@ -35,21 +35,26 @@ export function updatePowerMetrics(watts, elapsedSeconds = 1) {
   if (watts === null || !Number.isFinite(watts)) return;
 
   // 1. Normalized Power (30-second rolling average ^ 4)
+  // NP only starts once the 30 s window is full, so a partial window
+  // (often one early spike) can't skew it for the rest of the ride.
   telemetry.rolling30sPower.push(watts);
   if (telemetry.rolling30sPower.length > 30) {
     telemetry.rolling30sPower.shift();
   }
-  const avg30 = average(telemetry.rolling30sPower);
-  telemetry.npFourthPowerSum += avg30 ** 4;
-  telemetry.npSampleCount += 1;
-  telemetry.normalizedPower = Math.pow(
-    telemetry.npFourthPowerSum / telemetry.npSampleCount,
-    0.25,
-  );
+  telemetry.npSampleCount += 1; // also used as the "ride has started" flag
+  if (telemetry.rolling30sPower.length === 30) {
+    telemetry.npFourthPowerSum += average(telemetry.rolling30sPower) ** 4;
+    // The window is full from sample 30 on, so the number of full-window
+    // samples is npSampleCount - 29.
+    telemetry.normalizedPower = Math.pow(
+      telemetry.npFourthPowerSum / (telemetry.npSampleCount - 29),
+      0.25,
+    );
+  }
 
   // 2. Training Stress Score (TSS)
   // TSS = (sec * NP * IF) / (FTP * 3600) * 100, where IF = NP / FTP
-  if (ftp > 0 && ride.seconds > 0) {
+  if (ftp > 0 && ride.seconds > 0 && telemetry.normalizedPower !== null) {
     const intensityFactor = telemetry.normalizedPower / ftp;
     telemetry.tss =
       ((ride.seconds * telemetry.normalizedPower * intensityFactor) /

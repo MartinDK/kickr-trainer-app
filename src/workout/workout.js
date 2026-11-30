@@ -1,5 +1,7 @@
 // workout.js — .mrc/.erg file parsing, playback engine, audio cues, and CSV export
-import { renderDriftTable } from "./drift.js";
+import { showAetResult } from "./aetResult.js";
+import { resetDfaZone } from "../dfaZone.js";
+import { renderDriftTable } from "../drift.js";
 import {
   $,
   clamp,
@@ -9,16 +11,17 @@ import {
   telemetry,
   workout,
   activeWorkoutMessage,
-} from "./state.js";
-import { commands, sendTrainerCommand, setTarget } from "./trainer.js";
-import { log, showModal } from "./ui/ui.js";
-import { currentFtp } from "./metrics.js";
+  inDemo,
+} from "../state.js";
+import { commands, sendTrainerCommand, setTarget } from "../trainer.js";
+import { log, showModal } from "../ui/ui.js";
+import { currentFtp } from "../metrics.js";
 import {
   playCountdownBeep,
   playIntervalChangeChime,
   playWorkoutCompleteChime,
-} from "./audio.js";
-import { drawPowerChart } from "./charts.js";
+} from "../audio.js";
+import { drawPowerChart } from "../charts.js";
 
 const DEFAULT_MESSAGE_SECONDS = 10; // used when a line has no duration
 
@@ -42,6 +45,7 @@ export function parseWorkoutFile(text, fileName) {
   const points = [];
   const messages = [];
   let unit = null;
+  let goal = "";
   let section = null; // "data", "text", or null (header or unknown)
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -65,6 +69,9 @@ export function parseWorkoutFile(text, fileName) {
     } else if (section === "text") {
       const message = parseCourseTextLine(line);
       if (message) messages.push(message);
+    } else if (/^DESCRIPTION\s*=/i.test(line)) {
+      const g = line.match(/\[([A-Za-z0-9]+)\]\s*$/);
+      goal = g ? g[1] : "";
     } else if (/^MINUTES\s+PERCENT/.test(upper)) {
       unit = "percent";
     } else if (/^MINUTES\s+WATTS/.test(upper)) {
@@ -83,6 +90,7 @@ export function parseWorkoutFile(text, fileName) {
     points,
     messages,
     duration,
+    goal,
     unit: unit || (/\.erg$/i.test(fileName) ? "watts" : "percent"),
   };
 }
@@ -153,6 +161,7 @@ export function renderWorkout() {
 function updateSkipButton() {
   const btn = $("btnNextInterval");
   if (!btn) return;
+  btn.textContent = ftpTestRunning() ? "End FTP test ›" : "Next interval ›";
   btn.disabled =
     !workout.points.length ||
     workoutValueAt(workout.elapsed).segmentEnd >= workout.duration;
@@ -218,6 +227,39 @@ export function intervalPosition(time = workout.elapsed) {
   return { index, total };
 }
 
+// True while an FTP ramp is playing past its warm-up and before the cool-down.
+export function ftpTestRunning() {
+  return (
+    workout.goal === "ftpRamp" &&
+    workout.points.length > 0 &&
+    intervalPosition().index >= 2 &&
+    workoutValueAt(workout.elapsed).segmentEnd < workout.duration
+  );
+}
+
+// Start time of the last interval (the cool-down).
+function lastSegmentStart() {
+  const pts = workout.points;
+  for (let i = pts.length - 1; i > 0; i--)
+    if (pts[i].t > pts[i - 1].t) return pts[i - 1].t;
+  return null;
+}
+
+export function endFtpTest() {
+  const start = lastSegmentStart();
+  if (start === null || workout.elapsed >= start) return;
+  if (workout.playing) {
+    advanceWorkout(start - workout.elapsed + 1e-6);
+  } else {
+    workout.elapsed = start + 1e-6;
+    workout.segment = workoutValueAt(workout.elapsed).segment;
+    workout.lastCountdownSec = -1;
+    ride.intervalSeconds = 0;
+    renderWorkout();
+  }
+  log("FTP test ended: jumped to the cool-down.", "info");
+}
+
 export function skipToNextInterval() {
   if (!workout.points.length) return;
   const { segmentEnd } = workoutValueAt(workout.elapsed);
@@ -238,6 +280,7 @@ export function skipToNextInterval() {
 }
 
 export function stopWorkout() {
+  resetDfaZone();
   lastMessage = null;
   workout.playing = false;
   workout.elapsed = 0;
@@ -318,6 +361,7 @@ export function advanceWorkout(elapsedSeconds) {
     $("workoutPlayBtn").textContent = "Play Workout";
     playWorkoutCompleteChime();
     log("Workout complete. The trainer stays on the last target.", "success");
+    if (workout.goal === "aet") showAetResult();
   }
   renderWorkout();
 }
@@ -326,6 +370,7 @@ export async function loadWorkoutFile(file) {
   try {
     lastMessage = null;
     const parsed = parseWorkoutFile(await file.text(), file.name);
+    resetDfaZone();
     Object.assign(workout, parsed, {
       name: file.name,
       elapsed: 0,
@@ -400,9 +445,11 @@ export function saveWorkoutCsv() {
   });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
-  const baseName = workout.name
-    ? workout.name.replace(/\.[^.]+$/, "") + "_ride"
-    : "training_hub_ride_" + new Date().toISOString().slice(0, 10);
+  const baseName =
+    (inDemo() ? "demo_" : "") +
+    (workout.name
+      ? workout.name.replace(/\.[^.]+$/, "") + "_ride"
+      : "training_hub_ride_" + new Date().toISOString().slice(0, 10));
   link.href = url;
   link.download = baseName + ".csv";
   document.body.appendChild(link);

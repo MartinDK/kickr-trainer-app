@@ -1,13 +1,14 @@
 // Helpers for the new cockpit elements. Your existing code can keep setting
 // pedalPowerDisplay, trainerPowerDisplay, topHrDisplay etc. exactly as before.
 
-import { $, clamp, formatTime } from "../state.js";
+import { $, clamp, formatTime, workout } from "../state.js";
+import { testInfo } from "../workout/testState.js";
 
 // Interval: shows REMAINING time and a progress bar of how much has elapsed.
 // Pass null for totalSeconds in an unstructured ride to fall back to a lap timer.
 function updateInterval(elapsedSeconds, totalSeconds, label) {
   if (totalSeconds == null) {
-    $("intervalLabel").textContent = "Lap time";
+    $("intervalLabel").textContent = label ?? "Lap time";
     $("intervalTimeDisplay").textContent = formatTime(elapsedSeconds);
     $("intervalProgressFill").style.width = "0%";
     $("intervalSub").textContent = "no interval";
@@ -22,6 +23,19 @@ function updateInterval(elapsedSeconds, totalSeconds, label) {
   $("intervalSubNote").textContent = `of `;
   $("intervalSub").textContent = `${formatTime(totalSeconds)}`;
   $("intervalSub").classList.add("metric-value");
+}
+
+// Badge on the workout name and on the interval tile when a test is loaded.
+function updateTestBadges() {
+  const info = testInfo();
+  const loaded = info && workout.points.length > 0;
+  const nameBadge = $("workoutNameBadge");
+  const tileBadge = $("intervalTestBadge");
+  if (nameBadge) {
+    nameBadge.textContent = loaded ? `${info.short} test` : "";
+    nameBadge.classList.toggle("is-hidden", !loaded);
+  }
+  if (tileBadge) tileBadge.classList.toggle("is-hidden", !loaded);
 }
 
 // Target deviation bar: full scale is +/- 20% of target (change SPAN to taste).
@@ -86,11 +100,18 @@ function updateWPrimeBal(balKj, maxKj) {
     .querySelector(".progress-bar--wbal")
     .classList.toggle("is-low", frac < 0.25);
 }
-
+function updateDfaVerdict(v) {
+  const el = $("dfaVerdict");
+  if (!el) return;
+  el.textContent = v.text;
+  el.dataset.state = v.state;
+}
 export {
   formatTime,
   updateInterval,
   updateTargetDeviation,
   updateDfa,
   updateWPrimeBal,
+  updateDfaVerdict,
+  updateTestBadges,
 };

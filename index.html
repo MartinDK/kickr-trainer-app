@@ -97,10 +97,24 @@
             Try demo data
           </button>
         </p>
-
+        <div class="test-mode">
           <button id="btn-test-mode" type="button" class="link-button">
             Test mode: off
           </button>
+          <label id="testSpeedWrap" class="metric-note is-hidden">
+            Speed ×
+            <input
+              id="testSpeedInput"
+              type="number"
+              min="1"
+              max="20"
+              step="1"
+              value="1"
+              style="width: 3.5rem"
+              aria-label="Test speed multiplier"
+            />
+          </label>
+        </div>
       </div>
 
       <!-- 2. Controls: what the rider changes during a session -->
@@ -528,6 +542,13 @@
               >
                 Reset Workout
               </button>
+              <button
+                id="btn-end-ride"
+                type="button"
+                class="button button--ghost button--small"
+              >
+                End ride
+              </button>
               <label
                 id="workoutFileLabel"
                 class="button button--primary file-picker-button"
@@ -646,43 +667,19 @@
             </div>
 
             <div class="workout-mode-row">
-              <!-- <div class="workout-mode-controls"> -->
-              <!--   <span class="workout-mode-label">Mode:</span> -->
-              <!--   <div -->
-              <!--     class="toggle-group" -->
-              <!--     role="group" -->
-              <!--     aria-label="Workout mode" -->
-              <!--   > -->
-              <!--     <button -->
-              <!--       id="btnModeErg" -->
-              <!--       type="button" -->
-              <!--       class="toggle-button toggle-button--active" -->
-              <!--       aria-pressed="true" -->
-              <!--     > -->
-              <!--       ERG Mode -->
-              <!--     </button> -->
-              <!--     <button -->
-              <!--       id="btnModeRes" -->
-              <!--       type="button" -->
-              <!--       class="toggle-button" -->
-              <!--       aria-pressed="false" -->
-              <!--     > -->
-              <!--       Resistance Mode -->
-              <!--     </button> -->
-              <!--   </div> -->
-              <!-- </div> -->
-
-              <p
-                id="workoutTitleDisplay"
-                class="card-subtitle workout-name-display"
+              <div class="workout-mode-row--file">
+                <span id="workoutNameBadge" class="test-badge is-hidden"></span>
+                <span
+                  id="workoutTitleDisplay"
+                  class="card-subtitle workout-name-display"
+                >
+                  <span>Workout Name: </span>
+                  No workout loaded
+                </span>
+              </div>
+              <span id="workoutModeDisplay" class="workout-mode-display">
+                ERG (% FTP)</span
               >
-                <span>Workout Name: </span>
-                No workout loaded
-              </p>
-
-              <span id="workoutModeDisplay" class="workout-mode-display"
-              <!--   >ERG (% FTP)</span -->
-              <!-- > -->
             </div>
           </div>
         </section>
@@ -793,7 +790,12 @@
 
           <!-- Intervals: time -->
           <article class="cockpit-tile cockpit-tile--interval">
-            <span id="intervalLabel" class="metric-label">Lap Time</span>
+            <div class="interval-head">
+              <span id="intervalLabel" class="metric-label">Lap Time</span>
+              <span id="intervalTestBadge" class="test-badge is-hidden"
+                >Test</span
+              >
+            </div>
             <div class="metric-reading">
               <span
                 id="intervalTimeDisplay"
@@ -805,8 +807,10 @@
               <div id="intervalProgressFill" class="progress-bar-fill"></div>
             </div>
             <div class="metric-group">
-              <span id="intervalSubNote" class= "metric-note"></span>
-              <span id="intervalSub" class="metric-note metric-value--small">no interval</span>
+              <span id="intervalSubNote" class="metric-note"></span>
+              <span id="intervalSub" class="metric-note metric-value--small"
+                >no interval</span
+              >
             </div>
           </article>
 
@@ -814,12 +818,20 @@
           <article class="cockpit-tile cockpit-tile--workout">
             <span class="metric-label">Workout remaining</span>
             <div class="metric-reading">
-              <span id="workoutRemainingDisplay"
-                    class="metric-value metric-value--large">--</span>
+              <span
+                id="workoutRemainingDisplay"
+                class="metric-value metric-value--large"
+                >--</span
+              >
             </div>
             <div class="metric-group">
-              <span id="workoutRemainingSubNote" class="metric-note metric-value--small"></span>
-              <span id="workoutRemainingSub" class="metric-note">no workout</span>
+              <span
+                id="workoutRemainingSubNote"
+                class="metric-note metric-value--small"
+              ></span>
+              <span id="workoutRemainingSub" class="metric-note"
+                >no workout</span
+              >
             </div>
             <!-- <span id="cadenceSub" class="metric-note is-hidden">&nbsp;</span> -->
           </article>
@@ -852,6 +864,12 @@
               <div class="dfa-zone">
                 <span id="dfaZone" class="dfa-zone-name">--</span>
                 <span id="dfaZoneNote" class="metric-note">no data</span>
+                <span
+                  id="dfaVerdict"
+                  class="dfa-verdict"
+                  data-state="none"
+                  role="status"
+                ></span>
                 <details class="dfa-info">
                   <summary aria-label="What do AeT and AnT mean?">info</summary>
                   <div class="dfa-info-panel">
@@ -898,13 +916,14 @@
           <!-- Slow metrics strip -->
           <div class="cockpit-strip">
             <div class="strip-item">
-
-            <span class="metric-label">Total Time</span>
-            <div class="metric-reading">
-              <span id="totalTimeDisplay" class="metric-value metric-value--medium"
-                >--</span>
-            </div>
-
+              <span class="metric-label">Total Time</span>
+              <div class="metric-reading">
+                <span
+                  id="totalTimeDisplay"
+                  class="metric-value metric-value--medium"
+                  >--</span
+                >
+              </div>
             </div>
             <div class="strip-item">
               <span class="metric-label">TSS</span>
@@ -1007,7 +1026,10 @@
         ></canvas>
       </section>
       <!-- Interval drift -->
-      <section class="dashboard-card dashboard-card--compact" aria-labelledby="driftTitle">
+      <section
+        class="dashboard-card dashboard-card--compact"
+        aria-labelledby="driftTitle"
+      >
         <div id="driftTable" class="drift-scroll"></div>
       </section>
       <!-- 4. Heart rate variability -->

@@ -81,10 +81,36 @@ export const toHex = (view) =>
  *   store.get("ftp", 250)       -> saved value, or 250
  *   store.set("ftp", 260)
  */
+
+// Rider data (FTP, W', test results) is kept apart in demo and test mode, so
+// demo runs can never change real numbers. Demo values live under
+// "trainingHub.demo.<key>". FTP and W' start from the real values; test
+// results start empty.
+const RIDER_KEYS = new Set(["ftp", "wPrime", "aetResults", "ftpResults"]);
+const SEED_FROM_REAL = new Set(["ftp", "wPrime"]);
+
+const testModeOn = () => {
+  try {
+    return JSON.parse(localStorage.getItem("trainingHub.testMode")) === true;
+  } catch (err) {
+    return false;
+  }
+};
+
+/** True while demo or test data is in use. Rider data then goes to the demo store. */
+export const inDemo = () =>
+  testModeOn() ||
+  Object.values(devices).some((d) => d.demo && d.state === "connected");
+
 export const store = {
   get(key, fallback) {
     try {
-      const raw = localStorage.getItem("trainingHub." + key);
+      const demo = RIDER_KEYS.has(key) && inDemo();
+      let raw = localStorage.getItem(
+        "trainingHub." + (demo ? "demo." : "") + key,
+      );
+      if (raw === null && demo && SEED_FROM_REAL.has(key))
+        raw = localStorage.getItem("trainingHub." + key);
       return raw === null ? fallback : JSON.parse(raw);
     } catch (err) {
       return fallback;
@@ -92,7 +118,11 @@ export const store = {
   },
   set(key, value) {
     try {
-      localStorage.setItem("trainingHub." + key, JSON.stringify(value));
+      const demo = RIDER_KEYS.has(key) && inDemo();
+      localStorage.setItem(
+        "trainingHub." + (demo ? "demo." : "") + key,
+        JSON.stringify(value),
+      );
     } catch (err) {
       /* storage unavailable: settings just do not persist */
     }
@@ -266,6 +296,7 @@ export const workout = {
   points: [],
   unit: "percent",
   name: "",
+  goal: "", // Session goal from the file's DESCRIPTION, e.g "endurance"
   duration: 0,
   elapsed: 0,
   playing: false,

@@ -1332,6 +1332,12 @@ button {
   border-top: 1px solid var(--color-border);
 }
 
+.workout-mode-row--file {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
 .workout-mode-controls {
   display: flex;
   align-items: center;
@@ -1711,6 +1717,7 @@ button {
 .modal-message {
   font-size: 0.875rem;
   color: var(--color-text-soft);
+  white-space: pre-line;
 }
 
 .modal-actions {

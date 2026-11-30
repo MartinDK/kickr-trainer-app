@@ -1,5 +1,5 @@
 // intervals.js — Free Intervals.icu API activity upload (no paid subscription required)
-import { $, ride, store, telemetry, workout } from "./state.js";
+import { $, ride, store, telemetry, workout, inDemo } from "./state.js";
 import { log, showModal } from "./ui/ui.js";
 
 // Pin this to the current release (run `npm view @garmin/fitsdk version`).
@@ -130,6 +130,14 @@ async function buildFitPayload() {
 }
 
 export async function uploadToIntervalsIcu() {
+  if (inDemo()) {
+    showModal(
+      "Demo data",
+      "This ride used demo or test data, so it was not uploaded to Intervals.icu.",
+    );
+    return;
+  }
+
   if (!telemetry.fullRideLog.length) {
     showModal(
       "No ride data recorded",

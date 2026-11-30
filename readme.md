@@ -4,11 +4,12 @@
 
 ## TODO :
 
+1. Interval drift table name isn't changing when running a test. e.g Interval drift - should change to FTP Ramp Test
 1. Screen Wake Lock API: Added automatic screen wake lock acquisition upon starting workout playback, with a visibility listener to re-acquire the lock if returning to the tab.
-2. Drift-Free High-Precision Timer Loop: Replaced standard setInterval ticking with a requestAnimationFrame loop synced against performance.now().
-3. 1Hz CSV & Data Logging Protection: Updated recordSample() to prevent duplicate logs per second and align telemetry samples to actual elapsed workout seconds.
-4. Show a ride summary when clicking send to **intervals.icu**
-5. Rider profile - training history (Maybe scraped from intervals api).
+1. Drift-Free High-Precision Timer Loop: Replaced standard setInterval ticking with a requestAnimationFrame loop synced against performance.now().
+1. 1Hz CSV & Data Logging Protection: Updated recordSample() to prevent duplicate logs per second and align telemetry samples to actual elapsed workout seconds.
+1. Show a ride summary when clicking send to **intervals.icu**
+1. Rider profile - training history (Maybe scraped from intervals api).
 
 ## Fixed
 
@@ -63,3 +64,14 @@ For tomorrow:
 
 - **Project files:** the project copy of the Builder was older than your running copy. Re-upload `workout-builder.*` if you want it to be the source of truth. `drift.js` isn't in the project at all.
 - **First step:** upload or paste `hrv.js` with the handoff, and the a1 chip can start straight away.
+
+## Future Improvements
+
+- File name to update when I generate a preset workout in workout builder.
+- Remove power dropouts for pedal power during ride from the chart
+- workout cadence targets during ride and workout builder
+- Average power (maybe)
+- Add Intervals feature to workout builder
+- Markers in the CSV file showing when a workout starts and ends - and targets
+- drift chart show power difference(Delta) between the pedals and the kicker.
+- Auto save CSV file with notification
