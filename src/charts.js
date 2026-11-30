@@ -132,9 +132,7 @@ export function drawPowerChart() {
         : [sample.trainer, sample.pedals, sample.target],
     )
     .filter(isReading);
-  const hrValues = history
-    .map((sample) => sample.hr)
-    .filter(isReading);
+  const hrValues = history.map((sample) => sample.hr).filter(isReading);
 
   // ----------------------------------------------------------
   // Layout: space reserved around the plot for axis labels.
@@ -220,7 +218,8 @@ export function drawPowerChart() {
       // Anchor the newest sample to the current workout position, and place
       // earlier samples by how many ride seconds before it they were recorded.
       const newest = history[history.length - 1].elapsedSeconds;
-      const sampleTime = currentElapsed - (newest - history[index].elapsedSeconds);
+      const sampleTime =
+        currentElapsed - (newest - history[index].elapsedSeconds);
       return mapTimeX(sampleTime);
     } else {
       return (
@@ -252,6 +251,15 @@ export function drawPowerChart() {
 
   // Workout profile y position: percent scale in resistance mode, watts otherwise.
   const yProfile = (v) => (pctMode ? yPct(toPct(v)) : yPower(toWatts(v)));
+
+  // DFA a1 has its own fixed scale; it is read against the AeT / AnT lines
+  const minDfa = 0.25;
+  const maxDfa = 1.5;
+  const hasDfa = history.some((s) => Number.isFinite(s.dfaA1));
+  const yDfa = (value) =>
+    padTop +
+    plotHeight -
+    ((clamp(value, minDfa, maxDfa) - minDfa) / (maxDfa - minDfa)) * plotHeight;
 
   // ----------------------------------------------------------
   // 1. Workout profile (drawn first so live lines sit on top).
@@ -376,6 +384,31 @@ export function drawPowerChart() {
   }
 
   // ----------------------------------------------------------
+  // 3c. DFA a1 threshold lines: AeT 0.75 and AnT 0.50, in violet.
+  //     Only drawn once there is DFA data, to keep the chart clean.
+  // ----------------------------------------------------------
+  if (hasDfa) {
+    ctx.save();
+    ctx.setLineDash([3, 5]);
+    ctx.strokeStyle = "rgba(167, 139, 250, 0.35)";
+    ctx.fillStyle = "#a78bfa";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "bottom";
+    [
+      [0.75, "AeT 0.75"],
+      [0.5, "AnT 0.50"],
+    ].forEach(([value, label]) => {
+      const lineY = Math.round(yDfa(value)) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(padLeft, lineY);
+      ctx.lineTo(width - padRight, lineY);
+      ctx.stroke();
+      ctx.fillText(label, width - padRight - 4, lineY - 2);
+    });
+    ctx.restore();
+  }
+
+  // ----------------------------------------------------------
   // 4. Time axis labels: window start on the left, window end on the right.
   // ----------------------------------------------------------
   ctx.fillStyle = "#94a3b8";
@@ -435,6 +468,7 @@ export function drawPowerChart() {
 
   // Series order is draw order (later lines sit on top). Colours match the
   // cockpit tiles: indigo target, emerald Kickr, amber pedals, rose HR.
+  drawSeries("dfaA1", "#a78bfa", false, false, yDfa);
   drawSeries("target", "#818cf8", true, false, pctMode ? yPct : null);
   drawSeries("trainer", "#34d399", false, false);
   drawSeries("pedals", "#fbbf24", false, false);
