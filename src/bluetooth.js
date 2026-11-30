@@ -581,7 +581,11 @@ export function recordHistorySample(now, elapsedSeconds = 1) {
   // Update NP, TSS, and W' Balance
   updatePowerMetrics(primaryPower, elapsedSeconds);
 
-  telemetry.history.push({ trainer, pedals, target, hr });
+  const dfaRaw = currentDfaAlpha1(now);
+  const dfaA1 = Number.isFinite(dfaRaw) ? dfaRaw : null;
+
+  telemetry.history.push({ trainer, pedals, target, hr, dfaA1 });
+
   if (telemetry.history.length > HISTORY_SECONDS) telemetry.history.shift();
 
   // Only tag rows while a workout is actually playing, so paused time is ignored
@@ -607,7 +611,7 @@ export function recordHistorySample(now, elapsedSeconds = 1) {
     wPrimeBal: telemetry.wPrimeBalance,
     hr,
     cadence: cadenceObj ? cadenceObj.rpm : null,
-    dfaA1: currentDfaAlpha1(now),
+    dfaA1,
     segment: inInterval ? pos.index : null,
     segElapsed: inInterval
       ? Math.round(workout.elapsed - wInfo.segmentStart)

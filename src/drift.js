@@ -72,6 +72,9 @@ export function computeDrift() {
     const power = rows
       .map((r) => r.pedals ?? r.trainer)
       .filter((p) => p !== null);
+    const dfa = mean(
+      rows.map((r) => r.dfaA1).filter((v) => Number.isFinite(v)),
+    );
 
     // A live column waits until its two windows no longer overlap
     const ok =
@@ -86,6 +89,7 @@ export function computeDrift() {
       live,
       rest,
       avgPower: mean(power),
+      dfa,
       hrStart,
       hrEnd,
       delta: ok ? hrEnd - hrStart : null,
@@ -119,6 +123,7 @@ export function renderDriftTable() {
   el.innerHTML =
     `<table class="drift-table"><thead><tr><th id="driftTitle" class="drift-title">Interval drift</th>${head}</tr></thead><tbody>` +
     row("Power (W)", (c) => num(c.avgPower)) +
+    row("DFA a1 avg", (c) => (c.dfa === null ? "–" : c.dfa.toFixed(2))) +
     row("HR start", (c) => num(c.hrStart)) +
     row("HR end", (c) => num(c.hrEnd)) +
     row(
