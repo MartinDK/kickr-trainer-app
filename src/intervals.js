@@ -129,22 +129,18 @@ async function buildFitPayload() {
   return encoder.close(); // Uint8Array
 }
 
-export async function uploadToIntervalsIcu() {
-  if (inDemo()) {
-    showModal(
-      "Demo data",
-      "This ride used demo or test data, so it was not uploaded to Intervals.icu.",
-    );
-    return;
-  }
+export async function uploadToIntervalsIcu({ quiet = false } = {}) {
+  // quiet: show no dialogs; the caller reads the returned { ok, message }
+  const fail = (title, message) => {
+    if (!quiet) showModal(title, message);
+    return { ok: false, message };
+  };
 
-  if (!telemetry.fullRideLog.length) {
-    showModal(
+  if (!telemetry.fullRideLog.length)
+    return fail(
       "No ride data recorded",
       "Record some ride telemetry first before uploading to Intervals.icu.",
     );
-    return;
-  }
 
   const athleteId =
     ($("intervalsAthleteId")?.value || "").trim() ||
@@ -154,13 +150,16 @@ export async function uploadToIntervalsIcu() {
     store.get("intervals.apiKey", "");
 
   if (!apiKey) {
-    const details = $("diagnosticsPanel");
-    if (details) details.open = true;
-    showModal(
+    if (!quiet) {
+      const details = $("diagnosticsPanel");
+      if (details) details.open = true;
+    }
+    return fail(
       "Intervals.icu API Key needed",
-      "Enter your free Intervals.icu Athlete ID and API Key in the Diagnostics & Intervals.icu panel below, then click Upload.",
+      quiet
+        ? "no API key saved."
+        : "Enter your free Intervals.icu Athlete ID and API Key in the Diagnostics & Intervals.icu panel below, then click Upload.",
     );
-    return;
   }
 
   const statusEl = $("intervalsStatusMsg");
@@ -190,9 +189,7 @@ export async function uploadToIntervalsIcu() {
       `https://intervals.icu/api/v1/athlete/${encodeURIComponent(athleteId)}/activities`,
       {
         method: "POST",
-        headers: {
-          Authorization: authHeader,
-        },
+        headers: { Authorization: authHeader },
         body: formData,
       },
     );
@@ -208,14 +205,16 @@ export async function uploadToIntervalsIcu() {
     const msg = `Uploaded! Activity ID: ${result.id || "OK"}`;
     if (statusEl) statusEl.textContent = msg;
     log("Intervals.icu upload complete (" + msg + ").", "success");
-    showModal(
-      "Uploaded to Intervals.icu",
-      `Your ride "${activityName}" (${telemetry.tss.toFixed(1)} TSS) has been uploaded to your Intervals.icu calendar.`,
-    );
+    if (!quiet)
+      showModal(
+        "Uploaded to Intervals.icu",
+        `Your ride "${activityName}" (${telemetry.tss.toFixed(1)} TSS) has been uploaded to your Intervals.icu calendar.`,
+      );
+    return { ok: true, message: msg };
   } catch (err) {
     const msg = "Upload failed: " + err.message;
     if (statusEl) statusEl.textContent = msg;
     log("Intervals.icu " + msg, "error");
-    showModal("Intervals.icu Upload Failed", err.message);
+    return fail("Intervals.icu Upload Failed", err.message);
   }
 }

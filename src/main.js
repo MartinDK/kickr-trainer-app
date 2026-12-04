@@ -46,6 +46,7 @@ import { withBusy, hideModal, log, showModal } from "./ui/ui.js";
 import { renderHrv } from "./hrv.js";
 import { drawPowerChart } from "./charts.js";
 import {
+  commands,
   commitManualTarget,
   renderPresets,
   renderSlider,
@@ -392,9 +393,19 @@ $("workoutFileInput").addEventListener("change", (event) => {
 $("workoutPlayBtn").addEventListener("click", () =>
   workout.playing ? pauseWorkout() : playWorkout(),
 );
-$("btn-stop-workout").addEventListener("click", () => {
-  stopWorkout();
-  log("Workout stopped and rewound.", "info");
+
+$("btn-reset-workout").addEventListener("click", () => {
+  const reset = () => {
+    stopWorkout();
+    log("Workout stopped and rewound.", "info");
+  };
+  // Nothing to lose if the workout hasn't started, so skip the prompt
+  if (!workout.playing && workout.elapsed === 0) return reset();
+  showModal(
+    "Reset workout?",
+    "This stops the workout and rewinds it to the start. Your recorded ride data is kept.",
+    { label: "Reset workout", dismissLabel: "Keep going", run: reset },
+  );
 });
 
 function showFtpResult() {
@@ -425,26 +436,67 @@ $("btnNextInterval").addEventListener("click", () => {
   } else skipToNextInterval();
 });
 
-$("btn-end-ride").addEventListener("click", () => {
+// ---- End ride: confirmation with Save CSV / Send to Intervals.icu ----
+const endRideModal = $("endRideModal");
+const closeEndRide = () => endRideModal.classList.add("is-hidden");
+
+async function endRide({ saveCsv, sendUp }) {
   const wasAet = isAetTest();
-  if (!telemetry.fullRideLog.length) {
-    showModal("No ride yet", "Nothing has been recorded.");
-    return;
-  }
   const wasTest = isFtpTest();
   stopWorkout();
   setTarget("erg", 50);
   sendTrainerCommand(commands.erg(50), "Ride ended: ERG 50 W");
   log("Ride ended.", "info");
 
+  const notes = [];
+  if (saveCsv) {
+    saveWorkoutCsv();
+    notes.push("CSV saved.");
+  }
+  if (sendUp) {
+    const r = await uploadToIntervalsIcu({ quiet: true });
+    notes.push(
+      r.ok
+        ? "Uploaded to Intervals.icu."
+        : "Intervals.icu upload failed: " + r.message,
+    );
+  }
+
   if (wasTest) showFtpResult();
   else if (wasAet) showAetResult();
   else
     showModal(
       "Ride ended",
-      `Time ${formatTime(ride.seconds)}, NP ${telemetry.normalizedPower ? Math.round(telemetry.normalizedPower) + " W" : "--"}, TSS ${telemetry.tss.toFixed(1)}.`,
-      { label: "Save CSV", run: saveWorkoutCsv },
+      `Time ${formatTime(ride.seconds)}, NP ${telemetry.normalizedPower ? Math.round(telemetry.normalizedPower) + " W" : "--"}, TSS ${telemetry.tss.toFixed(1)}. ${notes.join(" ")}`,
     );
+}
+
+$("btn-end-ride").addEventListener("click", () => {
+  if (!telemetry.fullRideLog.length) {
+    showModal("No ride yet", "Nothing has been recorded.");
+    return;
+  }
+  $("endRideCsv").checked = true;
+  $("endRideIntervals").checked = true;
+  endRideModal.classList.remove("is-hidden");
+  $("endRideConfirm").focus();
+});
+
+$("endRideCancel").addEventListener("click", closeEndRide);
+endRideModal.addEventListener("click", (e) => {
+  if (e.target === endRideModal) closeEndRide();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeEndRide();
+});
+
+$("endRideConfirm").addEventListener("click", () => {
+  const options = {
+    saveCsv: $("endRideCsv").checked,
+    sendUp: $("endRideIntervals").checked,
+  };
+  closeEndRide();
+  withBusy($("btn-end-ride"), "Ending…", () => endRide(options));
 });
 // ============================================================
 // EVENT WIRING: EXPORT AND INTERVALS.ICU

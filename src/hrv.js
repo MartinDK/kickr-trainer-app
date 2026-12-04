@@ -2,9 +2,56 @@
 import { $, average, telemetry } from "./state.js";
 import { updateDfa } from "./ui/cockpit.js";
 
-export function dfaAlpha1(intervals) {
-  const count = intervals.length;
+// Smoothness-priors detrending (Tarvainen et al.), the method Kubios uses.
+// Removes the slow RR trend from a ramp so it doesn't leak into DFA a1.
+// Solves (I + λ² D₂ᵀD₂) t = x with a banded LDLᵀ factorisation, then returns x - t.
+function detrend(x, lambda = 500) {
+  const n = x.length;
+  if (n < 5) return Array.from(x);
+  const l2 = lambda * lambda;
+  const d = new Float64Array(n); // main diagonal
+  const e = new Float64Array(n); // first off-diagonal
+  const f = new Float64Array(n); // second off-diagonal
+  for (let i = 0; i < n; i++) {
+    d[i] =
+      1 + l2 * (i === 0 || i === n - 1 ? 1 : i === 1 || i === n - 2 ? 5 : 6);
+    if (i < n - 1) e[i] = l2 * (i === 0 || i === n - 2 ? -2 : -4);
+    if (i < n - 2) f[i] = l2;
+  }
+  const D = new Float64Array(n);
+  const L1 = new Float64Array(n);
+  const L2 = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    let di = d[i];
+    if (i >= 1) di -= L1[i - 1] ** 2 * D[i - 1];
+    if (i >= 2) di -= L2[i - 2] ** 2 * D[i - 2];
+    D[i] = di;
+    if (i + 1 < n) {
+      let v = e[i];
+      if (i >= 1) v -= L2[i - 1] * D[i - 1] * L1[i - 1];
+      L1[i] = v / di;
+    }
+    if (i + 2 < n) L2[i] = f[i] / di;
+  }
+  const y = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    y[i] = x[i];
+    if (i >= 1) y[i] -= L1[i - 1] * y[i - 1];
+    if (i >= 2) y[i] -= L2[i - 2] * y[i - 2];
+  }
+  const trend = new Float64Array(n);
+  for (let i = n - 1; i >= 0; i--) {
+    trend[i] = y[i] / D[i];
+    if (i + 1 < n) trend[i] -= L1[i] * trend[i + 1];
+    if (i + 2 < n) trend[i] -= L2[i] * trend[i + 2];
+  }
+  return Array.from(x, (v, i) => v - trend[i]);
+}
+
+export function dfaAlpha1(rawIntervals) {
+  const count = rawIntervals.length;
   if (count < 64) return null;
+  const intervals = detrend(rawIntervals);
   const mean = average(intervals);
   const profile = new Array(count);
   let running = 0;
@@ -15,26 +62,27 @@ export function dfaAlpha1(intervals) {
   const logSizes = [];
   const logFluctuations = [];
   for (let size = 4; size <= 16; size++) {
-    const boxes = Math.floor(count / size);
+    // Overlapping boxes (stride 1): the result no longer jumps when the
+    // window slides by a beat and the box boundaries would otherwise shift.
+    const sumX = (size * (size - 1)) / 2;
+    const sumXX = ((size - 1) * size * (2 * size - 1)) / 6;
     let squaredResiduals = 0;
-    for (let box = 0; box < boxes; box++) {
-      let sumX = 0;
+    let boxes = 0;
+    for (let start = 0; start + size <= count; start++) {
       let sumY = 0;
       let sumXY = 0;
-      let sumXX = 0;
       for (let k = 0; k < size; k++) {
-        const y = profile[box * size + k];
-        sumX += k;
+        const y = profile[start + k];
         sumY += y;
         sumXY += k * y;
-        sumXX += k * k;
       }
       const slope = (size * sumXY - sumX * sumY) / (size * sumXX - sumX * sumX);
       const intercept = (sumY - slope * sumX) / size;
       for (let k = 0; k < size; k++) {
-        const residual = profile[box * size + k] - (intercept + slope * k);
+        const residual = profile[start + k] - (intercept + slope * k);
         squaredResiduals += residual * residual;
       }
+      boxes++;
     }
     const fluctuation = Math.sqrt(squaredResiduals / (boxes * size));
     if (fluctuation > 0) {
@@ -54,7 +102,14 @@ export function dfaAlpha1(intervals) {
   return numerator / denominator;
 }
 
+// DFA a1 is only trustworthy once the window holds (nearly) a full window of beats
+const windowFull = (now) => {
+  const first = telemetry.beats[0];
+  return !!first && now - first.t >= telemetry.hrvWindow * 1000 * 0.9;
+};
+
 export function currentDfaAlpha1(now = Date.now()) {
+  if (!windowFull(now)) return null;
   const cutoff = now - telemetry.hrvWindow * 1000;
   const intervals = telemetry.beats
     .filter((beat) => beat.t >= cutoff)
@@ -79,6 +134,7 @@ export function renderHrv(now) {
       intervals.reduce((sum, rr) => sum + (rr - meanRr) ** 2, 0) /
         (intervals.length - 1),
     );
+
     const squaredDifferences = [];
     for (let i = 1; i < beats.length; i++) {
       if (!beats[i].afterGap)
@@ -87,7 +143,8 @@ export function renderHrv(now) {
     if (squaredDifferences.length)
       rmssd = Math.sqrt(average(squaredDifferences));
   }
-  const alpha1 = dfaAlpha1(intervals);
+
+  const alpha1 = windowFull(now) ? dfaAlpha1(intervals) : null;
 
   $("rrCountDisplay").textContent = beats.length;
   $("rejectedDisplay").textContent = telemetry.rejected.filter(
