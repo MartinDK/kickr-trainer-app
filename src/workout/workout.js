@@ -389,7 +389,7 @@ export async function loadWorkoutFile(file) {
     const playButton = $("workoutPlayBtn");
 
     playButton.disabled = false;
-    $("btn-stop-workout").disabled = false;
+    $("btn-reset-workout").disabled = false;
     updateSkipButton();
 
     playButton.textContent = "Play Workout";

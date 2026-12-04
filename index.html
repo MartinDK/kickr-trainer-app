@@ -535,7 +535,7 @@
                 Start Workout
               </button>
               <button
-                id="btn-stop-workout"
+                id="btn-reset-workout"
                 type="button"
                 class="button button--ghost button--small"
                 disabled
@@ -1330,6 +1330,55 @@
             class="button button--primary"
           >
             Got it
+          </button>
+        </div>
+      </div>
+    </div>
+    <!-- End ride confirmation -->
+    <div id="endRideModal" class="modal-overlay is-hidden">
+      <div
+        class="modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="endRideTitle"
+      >
+        <div class="modal-header-row">
+          <h3 id="endRideTitle" class="modal-title">End ride?</h3>
+        </div>
+        <p class="modal-message">
+          This stops the workout and sets the trainer to 50 W. Your recorded
+          data is kept.
+        </p>
+        <div style="display: grid; gap: 0.5rem; margin: 0.75rem 0 1rem">
+          <label class="terminal-toggle-label">
+            <input
+              type="checkbox"
+              id="endRideCsv"
+              class="terminal-toggle-input"
+              checked
+            />
+            <span>Save CSV</span>
+          </label>
+          <label class="terminal-toggle-label">
+            <input
+              type="checkbox"
+              id="endRideIntervals"
+              class="terminal-toggle-input"
+              checked
+            />
+            <span>Send to Intervals.icu</span>
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button id="endRideCancel" type="button" class="button button--ghost">
+            Keep riding
+          </button>
+          <button
+            id="endRideConfirm"
+            type="button"
+            class="button button--primary"
+          >
+            End ride
           </button>
         </div>
       </div>

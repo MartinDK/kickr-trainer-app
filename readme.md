@@ -10,6 +10,7 @@
 1. 1Hz CSV & Data Logging Protection: Updated recordSample() to prevent duplicate logs per second and align telemetry samples to actual elapsed workout seconds.
 1. Show a ride summary when clicking send to **intervals.icu**
 1. Rider profile - training history (Maybe scraped from intervals api).
+1. Popup when sending to intervals.icu with the option to just send workout portion of the ride.
 
 ## Fixed
 
