@@ -717,9 +717,10 @@ $("#tplGo").addEventListener("click", () => {
   if (!confirm("Replace all current steps?")) return;
   W.steps = TEMPLATES[type](mins, W.ftp);
   W.goal = type;
-  if (!W.name.trim() || W.name === "New workout") W.name = LABELS[type];
+  W.name = LABELS[type];
   renderRows();
 });
+
 const syncMins = () => {
   $("#tplMins").disabled = $("#tplType").value !== "endurance";
 };
