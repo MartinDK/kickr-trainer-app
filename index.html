@@ -1349,24 +1349,20 @@
           This stops the workout and sets the trainer to 50 W. Your recorded
           data is kept.
         </p>
-        <div style="display: grid; gap: 0.5rem; margin: 0.75rem 0 1rem">
-          <label class="terminal-toggle-label">
-            <input
-              type="checkbox"
-              id="endRideCsv"
-              class="terminal-toggle-input"
-              checked
-            />
-            <span>Save CSV</span>
+        <div class="end-ride-options">
+          <label class="end-ride-option">
+            <input type="checkbox" id="endRideCsv" checked />
+            <span class="end-ride-option-text">
+              <strong>Save CSV</strong>
+              <small>Download the ride as a spreadsheet file</small>
+            </span>
           </label>
-          <label class="terminal-toggle-label">
-            <input
-              type="checkbox"
-              id="endRideIntervals"
-              class="terminal-toggle-input"
-              checked
-            />
-            <span>Send to Intervals.icu</span>
+          <label class="end-ride-option">
+            <input type="checkbox" id="endRideIntervals" checked />
+            <span class="end-ride-option-text">
+              <strong>Send to Intervals.icu</strong>
+              <small>Upload the ride as a FIT file</small>
+            </span>
           </label>
         </div>
         <div class="modal-actions">
