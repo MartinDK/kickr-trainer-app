@@ -1,4 +1,5 @@
 // intervals.js — Free Intervals.icu API activity upload (no paid subscription required)
+import { loadWorkoutFile } from "./workout/workout.js";
 import { $, ride, store, telemetry, workout, inDemo } from "./state.js";
 import { log, showModal } from "./ui/ui.js";
 
@@ -216,5 +217,60 @@ export async function uploadToIntervalsIcu({ quiet = false } = {}) {
     if (statusEl) statusEl.textContent = msg;
     log("Intervals.icu " + msg, "error");
     return fail("Intervals.icu Upload Failed", err.message);
+  }
+}
+
+const localDate = (d = new Date()) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+export async function loadTodaysIntervalsWorkout() {
+  const athleteId =
+    ($("intervalsAthleteId")?.value || "").trim() ||
+    store.get("intervals.athleteId", "0");
+  const apiKey =
+    ($("intervalsApiKey")?.value || "").trim() ||
+    store.get("intervals.apiKey", "");
+  if (!apiKey) {
+    showModal(
+      "Intervals.icu API Key needed",
+      "Enter your Athlete ID and API Key in the Diagnostics & Intervals.icu panel first.",
+    );
+    return;
+  }
+  const base = `https://intervals.icu/api/v1/athlete/${encodeURIComponent(athleteId)}`;
+  const headers = { Authorization: "Basic " + btoa("API_KEY:" + apiKey) };
+  const today = localDate();
+
+  try {
+    const res = await fetch(`${base}/events?oldest=${today}&newest=${today}`, {
+      headers,
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+    const workouts = (await res.json()).filter((e) => e.category === "WORKOUT");
+    if (!workouts.length) {
+      showModal(
+        "No workout planned",
+        "Nothing is scheduled on your Intervals.icu calendar for today.",
+      );
+      return;
+    }
+    const ev = workouts[0];
+    if (workouts.length > 1)
+      log(
+        `${workouts.length} workouts today, loading "${ev.name}".`,
+        "warning",
+      );
+
+    const file = await fetch(`${base}/events/${ev.id}/download.mrc`, {
+      headers,
+    });
+    if (!file.ok) throw new Error(`HTTP ${file.status}: ${await file.text()}`);
+    const name =
+      (ev.name || "intervals_workout").replace(/[^\w\- ]+/g, "").trim() +
+      ".mrc";
+    await loadWorkoutFile(new File([await file.text()], name));
+  } catch (err) {
+    log("Intervals.icu workout download failed: " + err.message, "error");
+    showModal("Intervals.icu download failed", err.message);
   }
 }

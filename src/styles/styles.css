@@ -22,6 +22,7 @@
   --color-emerald: #34d399;
   --color-amber: #fbbf24;
   --color-rose: #fb7185;
+  --intervals-red: #e5383b;
   --font-sans:
     Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
     Helvetica, Arial, sans-serif;
@@ -775,6 +776,52 @@ button {
   background-color: var(--color-brand-strong);
 }
 
+.button--intervals {
+  background: color-mix(in srgb, var(--intervals-red) 33%, black);
+  border-color: color-mix(var(--intervals-red) 75%, black);
+  border-width: 2px;
+  color: #fff;
+}
+
+.workout-buttons {
+  display: flex;
+  direction: row;
+}
+
+#workoutPlayBtn:not(:disabled) {
+  background: color-mix(in srgb, var(--color-brand-strong) 55%, black);
+}
+#workoutPlayBtn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-brand-strong) 65%, black);
+  border-color: color-mix(in srgb, var(--color-brand-strong) 100%, black);
+}
+
+#btn-stop-workout {
+  border-color: rgba(99, 102, 241, 0.5);
+  background: color-mix(in srgb, var(--color-brand-strong) 55%, black);
+  color: white;
+}
+
+.btn-save-workout:not(:disabled) {
+  border-color: rgba(99, 102, 241, 0.5);
+  background: color-mix(in srgb, var(--color-brand-strong) 55%, black);
+  color: white;
+}
+.btn-save-workout:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-brand-strong) 65%, black);
+  border-color: color-mix(in srgb, var(--color-brand-strong) 100%, black);
+}
+
+#btn-workout-builder {
+  background: color-mix(in srgb, var(--color-amber) 35%, black);
+  border-color: var(--color-amber);
+  color: var(--color-amber);
+}
+.button--intervals:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--intervals-red) 45%, black);
+  border-color: color-mix(in srgb, var(--intervals-red) 85%, black);
+}
+
 /* ============================================================
          TRAINER CONTROL
          ============================================================ */
@@ -1229,7 +1276,7 @@ button {
 .workout-primary-actions .button {
   min-height: 3rem;
   font-size: 0.875rem;
-  min-width: 200px;
+  min-width: 150px;
 }
 
 .file-picker-button {
@@ -1726,25 +1773,6 @@ button {
   justify-content: flex-end;
   gap: 0.75rem;
   padding-top: 0.5rem;
-}
-
-#btn-stop-workout {
-  border-color: rgba(99, 102, 241, 0.5);
-  background-color: rgba(79, 70, 229, 0.16);
-  color: white;
-}
-
-#btn-save-csv-workout {
-  border-color: rgba(99, 102, 241, 0.5);
-  background-color: rgba(79, 70, 229, 0.16);
-}
-
-#btn-upload-intervals {
-  color: var(--color-rose);
-}
-
-#btn-workout-builder {
-  color: var(--color-amber);
 }
 
 /* ============================================================

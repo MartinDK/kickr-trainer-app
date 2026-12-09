@@ -123,33 +123,6 @@
         <section class="dashboard-card" aria-labelledby="trainerControlTitle">
           <div class="card-header">
             <h2 class="card-title">Trainer Control</h2>
-            <div class="workout-buttons">
-              <button
-                id="btn-save-csv-workout"
-                type="button"
-                class="button button--ghost button--small"
-              >
-                Save CSV
-              </button>
-              <button
-                id="btn-upload-intervals"
-                type="button"
-                class="button button--ghost button--small"
-                title="Upload ride to Intervals.icu (free account supported)"
-              >
-                Intervals.icu
-              </button>
-              <a href="./workout-builder.html">
-                <button
-                  id="btn-workout-builder"
-                  type="button"
-                  class="button button--ghost button--small"
-                  title="Create Workout"
-                >
-                  Build Workout
-                </button>
-              </a>
-            </div>
           </div>
 
           <div
@@ -529,25 +502,41 @@
               <button
                 id="workoutPlayBtn"
                 type="button"
-                class="button button--secondary"
+                class="button button--ghost"
                 disabled
               >
                 Start Workout
               </button>
               <button
+                id="btn-end-ride"
+                type="button"
+                class="button btn-save-workout button--small button--ghost"
+                disabled
+              >
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+                Save + End
+              </button>
+              <button
                 id="btn-reset-workout"
                 type="button"
-                class="button button--ghost button--small"
+                class="button button--ghost"
                 disabled
               >
                 Reset Workout
-              </button>
-              <button
-                id="btn-end-ride"
-                type="button"
-                class="button button--ghost button--small"
-              >
-                End ride
               </button>
               <label
                 id="workoutFileLabel"
@@ -561,8 +550,41 @@
                   class="file-picker-input"
                 />
               </label>
+              <button
+                id="btn-load-intervals"
+                type="button"
+                class="button button--intervals button--small"
+                title="Download today's planned workout from Intervals.icu"
+                style="display: inline-flex; align-items: center; gap: 0.35rem"
+              >
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+                Intervals.icu
+              </button>
+              <a href="./workout-builder.html">
+                <button
+                  id="btn-workout-builder"
+                  type="button"
+                  class="button button--ghost button--small"
+                  title="Create Workout"
+                >
+                  Build Workout
+                </button>
+              </a>
             </div>
-
             <div class="stat-grid">
               <div class="form-field">
                 <label class="stat-label">Mode</label>
