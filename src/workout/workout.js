@@ -192,6 +192,7 @@ export function playWorkout() {
   workout.segment = workoutValueAt(workout.elapsed).segment;
   ride.intervalSeconds = 0;
   $("workoutPlayBtn").textContent = "Pause Workout";
+  $("btn-end-ride").disabled = false;
   playIntervalChangeChime(true);
   log(
     "Workout running from " +
@@ -393,11 +394,8 @@ export async function loadWorkoutFile(file) {
     updateSkipButton();
 
     playButton.textContent = "Play Workout";
-    playButton.classList.replace("button--secondary", "button--primary");
-    $("workoutFileLabel").classList.replace(
-      "button--primary",
-      "button--secondary",
-    );
+    playButton.classList.replace("button--ghost", "button--primary");
+    $("workoutFileLabel").classList.replace("button--primary", "button--ghost");
     log(
       "Loaded workout " +
         file.name +
@@ -429,14 +427,14 @@ export function saveWorkoutCsv() {
   const rows = telemetry.fullRideLog.map((row) =>
     [
       row.elapsedSeconds,
-      row.formattedTime,
       row.pedals ?? "",
       row.trainer ?? "",
       row.target ?? "",
+      row.cadence ?? "",
+      row.hr ?? "",
       row.np ?? "",
       row.tss !== null ? row.tss.toFixed(1) : "",
       row.wPrimeBal !== null ? Math.round(row.wPrimeBal) : "",
-      row.hr ?? "",
       row.dfaA1 !== null ? row.dfaA1.toFixed(2) : "",
     ].join(","),
   );

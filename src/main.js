@@ -90,6 +90,7 @@ import {
   loadIntervalsCredentials,
   saveIntervalsCredentials,
   uploadToIntervalsIcu,
+  loadTodaysIntervalsWorkout,
 } from "./intervals.js";
 import { renderDriftTable } from "./drift.js";
 import { isFtpTest, rampSummary } from "./rampTest.js";
@@ -151,6 +152,11 @@ $("btn-test-mode").addEventListener("click", () => {
   store.set("testMode", !testMode);
   location.reload();
 });
+
+const dlBtn = $("btn-load-intervals");
+dlBtn.addEventListener("click", () =>
+  withBusy(dlBtn, "Loading...", loadTodaysIntervalsWorkout),
+);
 
 // ============================================================
 // REUSABLE STEPPER CONTROL WIRING
@@ -504,11 +510,14 @@ $("endRideConfirm").addEventListener("click", () => {
 
 // withBusy disables the button and shows "Uploading..." immediately, so
 // the click gives instant feedback while the file is built and sent.
-const uploadBtn = $("btn-upload-intervals");
-uploadBtn.addEventListener("click", () =>
-  withBusy(uploadBtn, "Uploading...", uploadToIntervalsIcu),
-);
-$("btn-save-csv-workout").addEventListener("click", saveWorkoutCsv);
+
+// const uploadBtn = $("btn-upload-intervals");
+// uploadBtn.addEventListener("click", () =>
+//   withBusy(uploadBtn, "Uploading...", uploadToIntervalsIcu),
+// );
+
+// $("btn-save-csv-workout").addEventListener("click", saveWorkoutCsv);
+
 $("btn-save-intervals").addEventListener("click", saveIntervalsCredentials);
 // NOTE: this second upload button calls the uploader directly, without
 // withBusy, so it gives no busy feedback and allows double clicks.
@@ -669,6 +678,11 @@ $("testSpeedInput").addEventListener("change", (e) =>
 
 let lastTickAt = Date.now();
 
+function syncEndRideButton() {
+  const btn = $("btn-end-ride");
+  if (btn) btn.disabled = !(ride.seconds > 0);
+}
+
 /**
  * The 1 Hz heartbeat. Order matters:
  *   1. Work out real elapsed time since the last tick (clamped to 0-90 s,
@@ -694,6 +708,7 @@ function tick() {
     generateDemoData(now);
     recordHistorySample(now, elapsedSeconds);
     renderLive(now);
+    syncEndRideButton();
   } catch (err) {
     console.error("tick failed", err);
   }
