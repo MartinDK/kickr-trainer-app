@@ -1,4 +1,5 @@
 // bluetooth.js — Web Bluetooth connections, packet parsing, and demo data generator
+import { powerMatch, settings } from "./powerMatch.js";
 import { renderDriftTable } from "./drift.js";
 import { pushDfaSample, dfaVerdict } from "./dfaZone.js";
 import { testStatus } from "./workout/testState.js";
@@ -27,6 +28,9 @@ import {
   updateTestBadges,
 } from "./ui/cockpit.js";
 import {
+  forgetTrainerWrites,
+  noteRejection,
+  writeHistory,
   sendActiveTarget,
   setSendStatus,
   targetSummary,
@@ -37,7 +41,7 @@ import {
   intervalPosition,
   workoutValueAt,
 } from "./workout/workout.js";
-import { currentDfaAlpha1, renderHrv } from "./hrv.js";
+import { currentDfaSample, renderHrv } from "./hrv.js";
 import { drawPowerChart } from "./charts.js";
 import { renderPowerMetrics, updatePowerMetrics } from "./metrics.js";
 
@@ -96,6 +100,7 @@ export function renderDevice(kind) {
 
   const all = Object.values(devices);
   const anyConnected = all.some((x) => x.state === "connected");
+  if (anyConnected) telemetry.rrStartedAt ??= new Date().getTime();
   if (anyConnected && !ride.startedAt) ride.startedAt = Date.now();
 
   $("setupHint").classList.toggle("is-hidden", anyConnected);
@@ -128,6 +133,8 @@ export function resetDevice(kind) {
     telemetry.gapPending = true;
     $("liveRrDisplay").textContent = "--";
   } else {
+    powerMatch.restart();
+    if (kind === "trainer") forgetTrainerWrites();
     telemetry.power[kind] = [];
     telemetry.crank[kind] = null;
     telemetry.cadence[kind] = null;
@@ -337,13 +344,15 @@ function handleControlResponse(view) {
       (rejected ? " rejected by trainer" : ""),
     rejected ? "warning" : "data",
   );
-  if (rejected)
+  if (rejected) {
+    noteRejection();
     setSendStatus(
       "Trainer rejected command 0x" +
         view.getUint8(1).toString(16) +
         ". See the Bluetooth log.",
       "warn",
     );
+  }
 }
 
 function handlePowerPacket(kind, view) {
@@ -394,11 +403,12 @@ export function recordPower(kind, watts, rpm) {
     telemetry.cadence[kind] = { rpm, at: now };
 }
 
-function handleHeartRatePacket(view) {
+export function handleHeartRatePacket(view, receivedAt = new Date().getTime()) {
   countPacket();
   if (view.byteLength < 2) return;
   const flags = view.getUint8(0);
   const wide = flags & 0x01;
+  if (wide && view.byteLength < 3) return;
   const bpm = wide ? view.getUint16(1, true) : view.getUint8(1);
   let offset = wide ? 3 : 2;
   if (flags & 0x08) offset += 2;
@@ -421,18 +431,60 @@ function handleHeartRatePacket(view) {
       "data",
     );
   }
-  recordHeartRate(bpm, intervals);
+  recordHeartRate(bpm, intervals, receivedAt, "bluetooth");
 }
 
-export function recordHeartRate(bpm, intervals) {
+export function resetRrData() {
+  telemetry.rrLog = [];
+  const connected = Object.values(devices).some((d) => d.state === "connected");
+  telemetry.rrStartedAt = connected ? new Date().getTime() : null;
+  telemetry.beats = [];
+  telemetry.rejected = [];
+  telemetry.lastGoodRr = null;
+  telemetry.gapPending = false;
+  telemetry.rejectStreak = 0;
+}
+
+export function recordHeartRate(
+  bpm,
+  intervals,
+  receivedAt = new Date().getTime(),
+  source = "bluetooth",
+) {
   const now = Date.now();
   telemetry.heartRate = { bpm, at: now };
+  if (!intervals.length) return;
+
+  // Notifications can arrive during setup, before the battery read finishes.
+  const recording =
+    devices.hr.state === "connected" || devices.hr.state === "connecting";
+  const timestampUtc = new Date(receivedAt).toISOString();
+  const elapsedMs =
+    telemetry.rrStartedAt === null ? null : receivedAt - telemetry.rrStartedAt;
+  const log = telemetry.rrLog;
+  const packetId = (log.at(-1)?.packetId ?? 0) + 1;
+  const first = log.length;
   for (const rr of intervals) {
     const reference = telemetry.lastGoodRr;
     const outOfRange = rr < 300 || rr > 2000;
     const jump =
       reference !== null && Math.abs(rr - reference) / reference > 0.2;
-    if (outOfRange || (jump && telemetry.rejectStreak < 5)) {
+    const rejected = outOfRange || (jump && telemetry.rejectStreak < 5);
+    if (recording) {
+      log.push({
+        timestampUtc,
+        elapsedMs,
+        // The filter drops rejected intervals and never substitutes a value.
+        corrected: null,
+        correctionApplied: false,
+        packetId,
+        source,
+        rr,
+        rejected,
+        rideRowsBefore: telemetry.fullRideLog.length,
+      });
+    }
+    if (rejected) {
       telemetry.rejected.push(now);
       telemetry.rejectStreak++;
       telemetry.gapPending = true;
@@ -447,6 +499,14 @@ export function recordHeartRate(bpm, intervals) {
       telemetry.rejectStreak = 0;
       $("liveRrDisplay").textContent = Math.round(rr);
     }
+  }
+
+  // Estimate relative beat ends within this packet only. Never feed these
+  // offsets back into the receipt-time windows used by live HRV.
+  let offset = 0;
+  for (let i = log.length - 1; i >= first; i--) {
+    log[i].beatOffset = offset;
+    offset -= log[i].rr;
   }
 }
 
@@ -557,6 +617,82 @@ export function renderLive(now = Date.now()) {
   drawPowerChart();
 }
 
+function matchSample(now, target, trainer, pedals, cadence, info) {
+  const pedal = telemetry.power.pedals.at(-1);
+  const kickr = telemetry.power.trainer.at(-1);
+  const crank = telemetry.cadence.pedals ?? telemetry.cadence.trainer;
+  const { command, pending, revision } = writeHistory;
+  const ramp =
+    !!info &&
+    info.segment < workout.points.length &&
+    workout.points[info.segment - 1].v !== workout.points[info.segment].v;
+  let fault = writeHistory.fault;
+  if (pending) fault = "write pending";
+  if (ride.targetSource === "workout" && !workout.playing)
+    fault = "workout paused";
+  if (devices.trainer.demo || devices.pedals.demo) fault = "demo data";
+  if (
+    devices.trainer.state !== "connected" ||
+    devices.pedals.state !== "connected"
+  )
+    fault = "disconnected";
+
+  // Check every packet contributing to the existing smoothed measurements.
+  const badPacket =
+    command != null &&
+    [telemetry.power.pedals, telemetry.power.trainer].some((stream) =>
+      stream.some(
+        ({ t, w }) =>
+          now - t <= settings.smoothing &&
+          (!(w > 0) || Math.abs(w - command) > settings.maxDeviation * command),
+      ),
+    );
+  const input = {
+    time: ride.seconds * 1000,
+    target,
+    command,
+    revision,
+    fault,
+    ramp,
+    pedal: pedals,
+    trainer,
+    cadence,
+    badPacket,
+    rawPedal: pedal?.w,
+    rawTrainer: kickr?.w,
+    pedalAge: pedal ? now - pedal.t : null,
+    trainerAge: kickr ? now - kickr.t : null,
+    cadenceAge: crank ? now - crank.at : null,
+  };
+  const result = powerMatch.sample(input);
+  return {
+    ergCommand: command,
+    matchEnabled: result.enabled,
+    matchState: result.state,
+    matchOffset: result.offset,
+    matchEstimated: result.estimatedPct,
+    matchProposed: result.proposedPct,
+    matchCommand: result.proposed,
+    matchConfidence: result.confidence,
+    matchSaturated: result.saturated,
+    matchValid: result.valid,
+    matchReason: result.reason,
+    pedalAge: input.pedalAge,
+    trainerAge: input.trainerAge,
+    cadenceAge: input.cadenceAge,
+    rawPedal: input.rawPedal,
+    rawTrainer: input.rawTrainer,
+    matchTime: input.time,
+    matchLearned: result.learned,
+    matchRamp: ramp,
+    matchRevision: revision,
+    matchFault: fault,
+    matchBadPacket: badPacket,
+    trainerPedalGap:
+      trainer == null || pedals == null ? null : trainer - pedals,
+  };
+}
+
 export function recordHistorySample(now, elapsedSeconds = 1) {
   if (
     devices.trainer.state !== "connected" &&
@@ -581,10 +717,9 @@ export function recordHistorySample(now, elapsedSeconds = 1) {
   // Update NP, TSS, and W' Balance
   updatePowerMetrics(primaryPower, elapsedSeconds);
 
-  const dfaRaw = currentDfaAlpha1(now);
-  const dfaA1 = Number.isFinite(dfaRaw) ? dfaRaw : null;
+  const dfa = currentDfaSample(now);
 
-  telemetry.history.push({ trainer, pedals, target, hr, dfaA1 });
+  telemetry.history.push({ trainer, pedals, target, hr, dfaA1: dfa.dfaA1 });
 
   if (telemetry.history.length > HISTORY_SECONDS) telemetry.history.shift();
 
@@ -596,8 +731,9 @@ export function recordHistorySample(now, elapsedSeconds = 1) {
   const pos = wInfo ? intervalPosition() : null;
   const inInterval = pos !== null && pos.index > 0;
 
-  // Record full-ride sample for CSV & Intervals.icu TCX export
+  // Use the wall clock even when test mode accelerates Date.now().
   telemetry.fullRideLog.push({
+    timestampUtc: new Date().toISOString(),
     elapsedSeconds: Math.round(ride.seconds),
     formattedTime: formatTime(ride.seconds),
     pedals,
@@ -611,7 +747,8 @@ export function recordHistorySample(now, elapsedSeconds = 1) {
     wPrimeBal: telemetry.wPrimeBalance,
     hr,
     cadence: cadenceObj ? cadenceObj.rpm : null,
-    dfaA1,
+    ...dfa,
+    ...matchSample(now, target, trainer, pedals, cadenceObj?.rpm, wInfo),
     segment: inInterval ? pos.index : null,
     segElapsed: inInterval
       ? Math.round(workout.elapsed - wInfo.segmentStart)
@@ -623,7 +760,7 @@ export function recordHistorySample(now, elapsedSeconds = 1) {
   if (Math.round(ride.seconds) % 5 === 0) {
     renderDriftTable(); // live drift, every 5 s
     const inWarmup = pos !== null && pos.index === 1;
-    if (!inWarmup) pushDfaSample(now, currentDfaAlpha1(now));
+    if (!inWarmup) pushDfaSample(now, dfa.dfaA1);
     updateDfaVerdict(
       dfaVerdict(now, workout.playing ? workout.goal : "", inWarmup),
     );
@@ -708,7 +845,12 @@ export function generateDemoData(now) {
         phi * demo.rrDrift + DEMO_RR_SD * Math.sqrt(1 - phi * phi) * gaussian();
       demo.nextRr = 60000 / demo.heartRate + demo.rrDrift;
     }
-    recordHeartRate(Math.round(demo.heartRate), intervals);
+    recordHeartRate(
+      Math.round(demo.heartRate),
+      intervals,
+      new Date().getTime(),
+      "demo",
+    );
   }
   if (isDemo("pedals")) {
     countPacket();

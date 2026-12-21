@@ -807,6 +807,20 @@
                 </div>
                 <span id="deltaSub" class="metric-note">&nbsp;</span>
               </div>
+              <div class="power-readout">
+                <span class="metric-label">Power Corr</span>
+                <div class="metric-reading">
+                  <div class="metric-group">
+                    <span
+                      id="powerCorrDisplay"
+                      class="metric-value metric-value--medium"
+                      >--</span
+                    >
+                    <span class="metric-unit">W</span>
+                  </div>
+                </div>
+                <span id="powerCorrSub" class="metric-note">off</span>
+              </div>
             </div>
           </article>
 
@@ -1179,6 +1193,26 @@
           </span>
         </summary>
         <div class="diagnostics-body">
+          <section class="bluetooth-profile" aria-labelledby="powerMatchTitle">
+            <div class="bluetooth-profile-header">
+              <h3 class="bluetooth-profile-title" id="powerMatchTitle">PowerMatch</h3>
+              <label class="terminal-toggle-label">
+                <input type="checkbox" id="powerMatchToggle" class="terminal-toggle-input" autocomplete="off" />
+                Enable PowerMatch diagnostics
+              </label>
+            </div>
+            <p class="card-subtitle">Passive diagnostics only. Proposed commands never change trainer resistance.</p>
+            <div id="matchDetails" hidden>
+              <dl id="matchReadings"></dl>
+              <div class="match-profile">
+                <table>
+                  <caption>Learned profile · weighted means in watts</caption>
+                  <thead><tr><th>Command</th><th>Pedals</th><th>Command − pedals</th><th>Trainer − pedals</th><th>Confidence</th></tr></thead>
+                  <tbody id="matchRows"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
           <!-- Intervals.icu free API integration -->
           <div class="bluetooth-profile" style="margin-bottom: 1rem">
             <div class="bluetooth-profile-header">
@@ -1314,6 +1348,9 @@
               >Unlock Seq: [0x20, 0xEE, 0xFC]</span
             >
           </div>
+          <button id="btn-save-rr" type="button" class="button button--secondary">
+            Save RR CSV only
+          </button>
         </div>
       </details>
     </main>
@@ -1376,7 +1413,7 @@
             <input type="checkbox" id="endRideCsv" checked />
             <span class="end-ride-option-text">
               <strong>Save CSV</strong>
-              <small>Download the ride as a spreadsheet file</small>
+              <small>Download the ride and a separate RR file when available</small>
             </span>
           </label>
           <label class="end-ride-option">

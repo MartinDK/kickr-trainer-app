@@ -108,13 +108,23 @@ const windowFull = (now) => {
   return !!first && now - first.t >= telemetry.hrvWindow * 1000 * 0.9;
 };
 
-export function currentDfaAlpha1(now = Date.now()) {
-  if (!windowFull(now)) return null;
+export function currentDfaSample(now = Date.now()) {
   const cutoff = now - telemetry.hrvWindow * 1000;
   const intervals = telemetry.beats
     .filter((beat) => beat.t >= cutoff)
     .map((beat) => beat.rr);
-  return dfaAlpha1(intervals);
+  const alpha = windowFull(now) ? dfaAlpha1(intervals) : null;
+  const dfaValid = Number.isFinite(alpha);
+  return {
+    dfaA1: dfaValid ? alpha : null,
+    dfaValid,
+    dfaWindow: telemetry.hrvWindow,
+    rrCount: intervals.length,
+  };
+}
+
+export function currentDfaAlpha1(now = Date.now()) {
+  return currentDfaSample(now).dfaA1;
 }
 
 export function renderHrv(now) {

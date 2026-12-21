@@ -1,4 +1,9 @@
 // workout.js — .mrc/.erg file parsing, playback engine, audio cues, and CSV export
+import {
+  localRideDate,
+  serializeRideCsv,
+  serializeRrCsv,
+} from "./rideCsv.js";
 import { showAetResult } from "./aetResult.js";
 import { resetDfaZone } from "../dfaZone.js";
 import { renderDriftTable } from "../drift.js";
@@ -414,6 +419,39 @@ export async function loadWorkoutFile(file) {
   }
 }
 
+function rideCsvBaseName() {
+  return (
+    (inDemo() ? "demo_" : "") +
+    (workout.name
+      ? workout.name.replace(/\.[^.]+$/, "") + "_ride"
+      : "training_hub_ride_" +
+          localRideDate(ride.startedAt ?? telemetry.fullRideLog[0].timestampUtc))
+  );
+}
+
+function downloadCsv(filename, csv) {
+  const blob = new Blob([csv], {
+    type: "text/csv;charset=utf-8",
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+// A separate click also works if the browser blocks a second automatic download.
+export function saveRrCsv() {
+  if (!telemetry.rrLog.length || !telemetry.fullRideLog.length) {
+    showModal("No RR data yet", "Record a ride sample and RR intervals first.");
+    return;
+  }
+  downloadCsv(rideCsvBaseName() + "_rr.csv", serializeRrCsv(telemetry.rrLog));
+}
+
 export function saveWorkoutCsv() {
   if (!telemetry.fullRideLog.length) {
     showModal(
@@ -422,38 +460,8 @@ export function saveWorkoutCsv() {
     );
     return;
   }
-  const header =
-    "elapsed_seconds,formatted_time,pedal_power_w,trainer_power_w,target_power_w,normalized_power_w,tss,w_prime_bal_j,heart_rate_bpm,dfa_a1";
-  const rows = telemetry.fullRideLog.map((row) =>
-    [
-      row.elapsedSeconds,
-      row.pedals ?? "",
-      row.trainer ?? "",
-      row.target ?? "",
-      row.cadence ?? "",
-      row.hr ?? "",
-      row.np ?? "",
-      row.tss !== null ? row.tss.toFixed(1) : "",
-      row.wPrimeBal !== null ? Math.round(row.wPrimeBal) : "",
-      row.dfaA1 !== null ? row.dfaA1.toFixed(2) : "",
-    ].join(","),
-  );
-  const blob = new Blob([header + "\n" + rows.join("\n") + "\n"], {
-    type: "text/csv",
-  });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  const baseName =
-    (inDemo() ? "demo_" : "") +
-    (workout.name
-      ? workout.name.replace(/\.[^.]+$/, "") + "_ride"
-      : "training_hub_ride_" + new Date().toISOString().slice(0, 10));
-  link.href = url;
-  link.download = baseName + ".csv";
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
+  downloadCsv(rideCsvBaseName() + ".csv", serializeRideCsv(telemetry.fullRideLog));
+  if (telemetry.rrLog.length) saveRrCsv();
   log(
     "Ride telemetry exported as CSV (" +
       telemetry.fullRideLog.length +
