@@ -1,5 +1,5 @@
 // bluetooth.js — Web Bluetooth connections, packet parsing, and demo data generator
-import { powerMatch, settings } from "./powerMatch.js";
+import { getActiveErgOffset, powerMatch, settings } from "./powerMatch.js";
 import { renderDriftTable } from "./drift.js";
 import { pushDfaSample, dfaVerdict } from "./dfaZone.js";
 import { testStatus } from "./workout/testState.js";
@@ -28,10 +28,12 @@ import {
   updateTestBadges,
 } from "./ui/cockpit.js";
 import {
+  commands,
   forgetTrainerWrites,
   noteRejection,
   writeHistory,
   sendActiveTarget,
+  sendTrainerCommand,
   setSendStatus,
   targetSummary,
   writeControlBytes,
@@ -624,6 +626,7 @@ function syncMatchMode() {
   const isDemo = Boolean(devices.trainer.demo || devices.pedals.demo);
   if (lastMatchDemo !== null && lastMatchDemo !== isDemo) {
     powerMatch.reset();
+    powerMatch.resetActive();
     forgetTrainerWrites();
   }
   lastMatchDemo = isDemo;
@@ -662,11 +665,13 @@ function matchSample(now, target, trainer, pedals, cadence, info) {
     );
   const input = {
     time: ride.seconds * 1000,
+    now,
     target,
     command,
     revision,
     fault,
     ramp,
+    activeAdjust: writeHistory.activeAdjust,
     pedal: pedals,
     trainer,
     cadence,
@@ -678,9 +683,36 @@ function matchSample(now, target, trainer, pedals, cadence, info) {
     cadenceAge: crank ? now - crank.at : null,
   };
   const result = powerMatch.sample(input);
+  let activeComp = null;
+  if (
+    powerMatch.enabled &&
+    powerMatch.active &&
+    ride.target.kind === "erg" &&
+    target != null
+  ) {
+    activeComp = getActiveErgOffset(target, now);
+    writeHistory.rawTarget = activeComp.rawTarget;
+    writeHistory.activeReason = activeComp.reason;
+    if (
+      devices.trainer.state === "connected" &&
+      !writeHistory.pending &&
+      activeComp.sentTarget != null &&
+      activeComp.sentTarget !== writeHistory.command
+    ) {
+      sendTrainerCommand(
+        commands.erg(target),
+        "PowerMatch ERG " + target + " W",
+        { activeAdjust: true, compensation: activeComp, now },
+      );
+    } else if (activeComp.sentTarget === writeHistory.command) {
+      writeHistory.sentTarget = activeComp.sentTarget;
+      writeHistory.appliedOffset = activeComp.appliedOffset;
+    }
+  }
   return {
     ergCommand: command,
     matchEnabled: result.enabled,
+    matchActive: powerMatch.active,
     matchState: result.state,
     matchOffset: result.offset,
     matchEstimated: result.estimatedPct,
@@ -690,6 +722,14 @@ function matchSample(now, target, trainer, pedals, cadence, info) {
     matchSaturated: result.saturated,
     matchValid: result.valid,
     matchReason: result.reason,
+    matchRawTarget: activeComp?.rawTarget ?? writeHistory.rawTarget ?? target,
+    matchSentTarget:
+      activeComp?.sentTarget ?? writeHistory.sentTarget ?? command,
+    matchAppliedOffset:
+      activeComp?.appliedOffset ??
+      (powerMatch.active ? writeHistory.appliedOffset : 0),
+    matchActiveReason:
+      activeComp?.reason ?? (powerMatch.enabled ? "passive" : "off"),
     pedalAge: input.pedalAge,
     trainerAge: input.trainerAge,
     cadenceAge: input.cadenceAge,
@@ -782,7 +822,12 @@ export function recordHistorySample(now, elapsedSeconds = 1) {
 
 function demoRiderPower() {
   const { kind, value } = ride.target;
-  if (kind === "erg") return value;
+  if (kind === "erg") {
+    if (devices.trainer.demo && Number.isFinite(writeHistory.sentTarget)) {
+      return writeHistory.sentTarget;
+    }
+    return value;
+  }
   if (kind === "resistance") return 60 + value * 3.2;
   if (kind === "level") return 90 + value * 28;
   return clamp(170 + value * 18, 40, 450);
