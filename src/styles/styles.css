@@ -1270,13 +1270,31 @@ button {
          ============================================================ */
 .workout-primary-actions {
   display: flex;
-  gap: 1rem;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  min-width: 0;
+}
+
+.workout-primary-actions > * {
+  flex: 1 1 8.5rem;
+  min-width: 0;
+}
+
+.workout-primary-actions > a {
+  display: flex;
+  text-decoration: none;
 }
 
 .workout-primary-actions .button {
   min-height: 3rem;
+  padding: 0.5rem 0.75rem;
   font-size: 0.875rem;
-  min-width: 150px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.workout-primary-actions > a .button {
+  width: 100%;
 }
 
 .file-picker-button {
