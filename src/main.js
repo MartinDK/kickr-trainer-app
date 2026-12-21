@@ -124,6 +124,46 @@ function setHrvWindow(seconds) {
  * upload and CSV), RR/HRV state, and NP/TSS/W'bal. Does not touch the
  * workout or the trainer target.
  */
+function renderPowerCorr() {
+  const valueEl = $("powerCorrDisplay");
+  const subEl = $("powerCorrSub");
+  if (!valueEl || !subEl) return;
+
+  if (!powerMatch.enabled) {
+    valueEl.textContent = "--";
+    subEl.textContent = "off";
+    return;
+  }
+
+  const sample = telemetry.fullRideLog.at(-1);
+  if (!sample?.matchEnabled) {
+    valueEl.textContent = "--";
+    subEl.textContent = "learning";
+    return;
+  }
+
+  const offset = sample.matchOffset;
+  if (offset == null || !Number.isFinite(offset)) {
+    valueEl.textContent = "--";
+    subEl.textContent = sample.matchState === "learning" ? "learning" : "\u00a0";
+    return;
+  }
+
+  const rounded = Math.round(offset);
+  const normalized = Object.is(rounded, -0) ? 0 : rounded;
+  valueEl.textContent = normalized > 0 ? "+" + normalized : String(normalized);
+
+  if (sample.matchSaturated) {
+    subEl.textContent = "sat";
+  } else if (sample.matchConfidence === "low") {
+    subEl.textContent = "low conf";
+  } else if (sample.matchState === "learning") {
+    subEl.textContent = "learning";
+  } else {
+    subEl.textContent = "\u00a0";
+  }
+}
+
 function resetRideData() {
   ride.seconds = 0;
   ride.intervalSeconds = 0;
@@ -132,6 +172,7 @@ function resetRideData() {
   telemetry.fullRideLog = [];
   powerMatch.reset();
   renderPowerMatch();
+  renderPowerCorr();
   resetRrData();
   resetPowerMetrics();
   $("liveRrDisplay").textContent = "--";
@@ -556,6 +597,7 @@ $("powerMatchToggle").checked = false;
 $("powerMatchToggle").addEventListener("change", (event) => {
   powerMatch.enable(event.target.checked);
   renderPowerMatch();
+  renderPowerCorr();
 });
 
 // Scroll the log to the newest line whenever the diagnostics panel opens or closes.
@@ -644,6 +686,7 @@ setSendStatus(
   "idle",
 );
 renderLive();
+renderPowerCorr();
 renderWorkout();
 
 if (!navigator.bluetooth) {
@@ -719,6 +762,7 @@ function tick() {
     renderLive(now);
     syncEndRideButton();
     renderPowerMatch();
+    renderPowerCorr();
   } catch (err) {
     console.error("tick failed", err);
   }
