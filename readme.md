@@ -40,10 +40,66 @@ to the trainer mean. All three segment fields are blank during free riding
 and pauses. The fallback filename uses the local ride start date, or the local
 date of the first sample if the start time is missing.
 
+## Beat-by-beat RR companion CSV
+
+**End ride → Save CSV** requests two downloads when RR intervals are present.
+For example, `Intervals_ride.csv` pairs with `Intervals_ride_rr.csv`. A ride with
+no RR readings produces just the ride file. If the browser blocks the second
+download, use **Bluetooth log, Intervals.icu & diagnostics → Save RR CSV only**.
+This exports the current log, which may include more beats if recording continued.
+
+The companion keeps one row per complete interval in notification order,
+including rejected intervals. BPM-only notifications add no rows. The full log
+lives in memory across pauses, disconnects, exports and the five-minute live
+HRV buffer cleanup. **Reset ride data** clears it. Reloading the page loses it.
+
+| Column in file order | Meaning |
+| --- | --- |
+| `timestamp_utc` | Host time on entry to the Bluetooth notification handler, ISO 8601 UTC with milliseconds. Shared by every interval in a packet. For demo data this is the generation time |
+| `elapsed_ms` | Wall-clock milliseconds from first device connection or a connected ride reset to packet receipt. Blank for early notifications before a start is known. Includes disconnected time and is independent of test speed |
+| `rr_raw_ms` | Original interval in ms. Bluetooth ticks × 1000 / 1024, with no rounding. Demo intervals retain their generated precision |
+| `rr_corrected_ms` | Blank. The filter does not create replacement intervals |
+| `artifact_flag` | Actual filter decision. `true` means rejected, `false` means accepted. This is not a clinical classification |
+| `correction_flag` | `false` for all current rows because no correction was applied, including rejected rows |
+| `packet_id` | One-based order of RR-bearing notifications or demo batches within the ride, even when receipt times coincide |
+| `beat_offset_ms` | Estimated beat end relative to packet receipt, in ms. Zero for the last interval and negative for earlier beats |
+| `ride_rows_before` | Number of ride CSV data rows already recorded when this interval arrived, excluding the header |
+| `source` | `bluetooth` or `demo` |
+
+### Timing and limitations
+
+The sensor supplies durations with 1/1024-second resolution. It supplies no
+absolute beat timestamps in these packets. To estimate a beat end, add
+`beat_offset_ms` to the host receipt time. The last beat is anchored to receipt
+and each earlier beat is placed by subtracting all subsequent raw intervals
+in that packet. This preserves fractional milliseconds. Transport latency,
+invalid intervals, system clock changes and accelerated demo playback can
+distort estimates. No beats are interpolated across packets. Use file order
+for analysis. Neither the offset nor the receipt UTC changes live HRV timing.
+
+### Replaying DFA alpha 1 with both CSVs
+
+For ride data row N (starting at 1), take companion rows with
+`ride_rows_before < N` and `artifact_flag = false` in file order. Take the last
+`rr_count` raw intervals from that selection (none for zero). This matches the
+accepted input window even for tied timestamps, later notifications and
+window changes. Use the ride CSV's `dfa_valid` to skip unavailable results.
+The live calculation uses packet times on the app clock, never the estimated
+beat ends. The companion by itself cannot determine sample boundaries,
+configured window length or initialisation status.
+
+For numerical comparison, follow `dfaAlpha1` in `src/hrv.js`. The live gate
+requires at least 90% of the configured window to have elapsed since the
+oldest retained accepted beat and at least 64 accepted intervals in the
+window. The calculation uses smoothness-priors detrending (λ = 500), a
+cumulative demeaned profile, overlapping linear fits at sizes 4–16 with stride
+one, and the log-log slope of positive RMS fluctuations (at least three sizes).
+Rejected intervals stay in the file only and are excluded from the DFA input.
+
 Run the CSV regression tests with Node.js 20.11 or later.
 
 ```sh
-node --experimental-default-type=module --test tests/rideCsv.test.mjs
+node --experimental-default-type=module --test tests/*.test.mjs
 ```
 
 ## TODO :

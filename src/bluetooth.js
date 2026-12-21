@@ -96,6 +96,7 @@ export function renderDevice(kind) {
 
   const all = Object.values(devices);
   const anyConnected = all.some((x) => x.state === "connected");
+  if (anyConnected) telemetry.rrStartedAt ??= new Date().getTime();
   if (anyConnected && !ride.startedAt) ride.startedAt = Date.now();
 
   $("setupHint").classList.toggle("is-hidden", anyConnected);
@@ -394,11 +395,12 @@ export function recordPower(kind, watts, rpm) {
     telemetry.cadence[kind] = { rpm, at: now };
 }
 
-function handleHeartRatePacket(view) {
+export function handleHeartRatePacket(view, receivedAt = new Date().getTime()) {
   countPacket();
   if (view.byteLength < 2) return;
   const flags = view.getUint8(0);
   const wide = flags & 0x01;
+  if (wide && view.byteLength < 3) return;
   const bpm = wide ? view.getUint16(1, true) : view.getUint8(1);
   let offset = wide ? 3 : 2;
   if (flags & 0x08) offset += 2;
@@ -421,18 +423,60 @@ function handleHeartRatePacket(view) {
       "data",
     );
   }
-  recordHeartRate(bpm, intervals);
+  recordHeartRate(bpm, intervals, receivedAt, "bluetooth");
 }
 
-export function recordHeartRate(bpm, intervals) {
+export function resetRrData() {
+  telemetry.rrLog = [];
+  const connected = Object.values(devices).some((d) => d.state === "connected");
+  telemetry.rrStartedAt = connected ? new Date().getTime() : null;
+  telemetry.beats = [];
+  telemetry.rejected = [];
+  telemetry.lastGoodRr = null;
+  telemetry.gapPending = false;
+  telemetry.rejectStreak = 0;
+}
+
+export function recordHeartRate(
+  bpm,
+  intervals,
+  receivedAt = new Date().getTime(),
+  source = "bluetooth",
+) {
   const now = Date.now();
   telemetry.heartRate = { bpm, at: now };
+  if (!intervals.length) return;
+
+  // Notifications can arrive during setup, before the battery read finishes.
+  const recording =
+    devices.hr.state === "connected" || devices.hr.state === "connecting";
+  const timestampUtc = new Date(receivedAt).toISOString();
+  const elapsedMs =
+    telemetry.rrStartedAt === null ? null : receivedAt - telemetry.rrStartedAt;
+  const log = telemetry.rrLog;
+  const packetId = (log.at(-1)?.packetId ?? 0) + 1;
+  const first = log.length;
   for (const rr of intervals) {
     const reference = telemetry.lastGoodRr;
     const outOfRange = rr < 300 || rr > 2000;
     const jump =
       reference !== null && Math.abs(rr - reference) / reference > 0.2;
-    if (outOfRange || (jump && telemetry.rejectStreak < 5)) {
+    const rejected = outOfRange || (jump && telemetry.rejectStreak < 5);
+    if (recording) {
+      log.push({
+        timestampUtc,
+        elapsedMs,
+        // The filter drops rejected intervals and never substitutes a value.
+        corrected: null,
+        correctionApplied: false,
+        packetId,
+        source,
+        rr,
+        rejected,
+        rideRowsBefore: telemetry.fullRideLog.length,
+      });
+    }
+    if (rejected) {
       telemetry.rejected.push(now);
       telemetry.rejectStreak++;
       telemetry.gapPending = true;
@@ -447,6 +491,14 @@ export function recordHeartRate(bpm, intervals) {
       telemetry.rejectStreak = 0;
       $("liveRrDisplay").textContent = Math.round(rr);
     }
+  }
+
+  // Estimate relative beat ends within this packet only. Never feed these
+  // offsets back into the receipt-time windows used by live HRV.
+  let offset = 0;
+  for (let i = log.length - 1; i >= first; i--) {
+    log[i].beatOffset = offset;
+    offset -= log[i].rr;
   }
 }
 
@@ -708,7 +760,12 @@ export function generateDemoData(now) {
         phi * demo.rrDrift + DEMO_RR_SD * Math.sqrt(1 - phi * phi) * gaussian();
       demo.nextRr = 60000 / demo.heartRate + demo.rrDrift;
     }
-    recordHeartRate(Math.round(demo.heartRate), intervals);
+    recordHeartRate(
+      Math.round(demo.heartRate),
+      intervals,
+      new Date().getTime(),
+      "demo",
+    );
   }
   if (isDemo("pedals")) {
     countPacket();

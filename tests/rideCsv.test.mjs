@@ -101,6 +101,7 @@ test("mature DFA samples use only accepted intervals inside the recorded window"
 
 test("download uses the serialized log and local start date across midnight", async () => {
   const { saveWorkoutCsv } = await import("../src/workout/workout.js");
+  telemetry.rrLog = [];
   workout.name = "";
   ride.startedAt = new Date(2026, 0, 2, 23, 59).getTime();
   telemetry.fullRideLog = [{

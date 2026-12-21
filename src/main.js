@@ -66,6 +66,7 @@ import {
   playWorkout,
   renderWorkout,
   saveWorkoutCsv,
+  saveRrCsv,
   setWorkoutMode,
   stopWorkout,
   skipToNextInterval,
@@ -77,6 +78,7 @@ import {
   generateDemoData,
   keepScreenAwake,
   recordHistorySample,
+  resetRrData,
   renderDevice,
   renderLive,
   startDemo,
@@ -126,11 +128,7 @@ function resetRideData() {
   ride.startedAt = null;
   telemetry.history = [];
   telemetry.fullRideLog = [];
-  telemetry.beats = [];
-  telemetry.rejected = [];
-  telemetry.lastGoodRr = null;
-  telemetry.gapPending = false;
-  telemetry.rejectStreak = 0;
+  resetRrData();
   resetPowerMetrics();
   $("liveRrDisplay").textContent = "--";
   renderLive();
@@ -516,7 +514,7 @@ $("endRideConfirm").addEventListener("click", () => {
 //   withBusy(uploadBtn, "Uploading...", uploadToIntervalsIcu),
 // );
 
-// $("btn-save-csv-workout").addEventListener("click", saveWorkoutCsv);
+$("btn-save-rr").addEventListener("click", saveRrCsv);
 
 $("btn-save-intervals").addEventListener("click", saveIntervalsCredentials);
 // NOTE: this second upload button calls the uploader directly, without

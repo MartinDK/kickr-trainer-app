@@ -1,5 +1,5 @@
 // Each entry pairs the public CSV heading with its ride-log property.
-const columns = [
+const rideColumns = [
   ["elapsed_seconds", "elapsedSeconds"],
   ["formatted_time", "formattedTime"],
   ["timestamp_utc", "timestampUtc"],
@@ -22,6 +22,19 @@ const columns = [
   ["temperature_c", "temperatureC"],
 ];
 
+const rrColumns = [
+  ["timestamp_utc", "timestampUtc"],
+  ["elapsed_ms", "elapsedMs"],
+  ["rr_raw_ms", "rr"],
+  ["rr_corrected_ms", "corrected"],
+  ["artifact_flag", "rejected"],
+  ["correction_flag", "correctionApplied"],
+  ["packet_id", "packetId"],
+  ["beat_offset_ms", "beatOffset"],
+  ["ride_rows_before", "rideRowsBefore"],
+  ["source", "source"],
+];
+
 function csvField(value) {
   if (value == null || (typeof value === "number" && !Number.isFinite(value)))
     return "";
@@ -29,12 +42,20 @@ function csvField(value) {
   return /[",\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
 }
 
-export function serializeRideCsv(samples) {
+function serializeCsv(columns, samples) {
   const header = columns.map(([name]) => name).join(",");
   const rows = samples.map((sample) =>
     columns.map(([, key]) => csvField(sample[key])).join(","),
   );
   return [header, ...rows].join("\r\n") + "\r\n";
+}
+
+export function serializeRideCsv(samples) {
+  return serializeCsv(rideColumns, samples);
+}
+
+export function serializeRrCsv(intervals) {
+  return serializeCsv(rrColumns, intervals);
 }
 
 export function localRideDate(start) {

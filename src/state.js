@@ -330,6 +330,8 @@ export const activeWorkoutMessage = (elapsed) =>
  *
  * Heart rate variability (see hrv.js):
  *   beats         recent RR intervals: [{ t, rr, afterGap }]
+ *   rrLog         full ride, one entry per received interval, including rejects
+ *   rrStartedAt   wall-clock origin for packet receipt offsets (ms)
  *   rejected      timestamps of rejected (artifact) beats
  *   lastGoodRr, gapPending, rejectStreak   state for the artifact filter
  *   hrvWindow     analysis window in seconds (one of HRV_WINDOWS)
@@ -352,6 +354,8 @@ export const telemetry = {
   cadence: { trainer: null, pedals: null },
   heartRate: null,
   beats: [],
+  rrLog: [],
+  rrStartedAt: null,
   rejected: [],
   lastGoodRr: null,
   gapPending: false,
