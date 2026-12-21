@@ -107,6 +107,11 @@ export function sendTrainerCommand(bytes, summary) {
     "data",
   );
   if (trainer.demo) {
+    const command = bytes[0] === 0x42 ? bytes[1] | (bytes[2] << 8) : null;
+    if (command !== writeHistory.command || writeHistory.fault)
+      writeHistory.revision++;
+    writeHistory.command = command;
+    writeHistory.fault = null;
     setSendStatus("Demo trainer: " + summary, "ok");
     return true;
   }

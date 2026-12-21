@@ -14,10 +14,12 @@ export function renderPowerMatch() {
   const disconnected = [devices.pedals, devices.trainer].some(
     (d) => d.state !== "connected",
   );
+  const isDemo = Boolean(devices.trainer.demo || devices.pedals.demo);
   const sample = telemetry.fullRideLog.at(-1);
   const row = sample?.matchEnabled && !disconnected ? sample : {};
+  const rawState = disconnected ? "suspended" : row.matchState ?? "waiting";
   const readings = {
-    State: disconnected ? "suspended" : row.matchState ?? "waiting",
+    State: isDemo ? "demo · " + rawState : rawState,
     Target: watts(row.target),
     "Actual ERG": watts(row.ergCommand),
     Trainer: watts(row.trainer),
