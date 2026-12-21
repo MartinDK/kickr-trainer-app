@@ -39,6 +39,23 @@ export const commands = {
 
 let writeChain = Promise.resolve();
 
+// Observe the existing queue without adding writes or changing its promises.
+// A detached connection's pending callbacks only update its discarded record.
+function emptyHistory() {
+  return { command: null, pending: 0, fault: null, revision: 0, rejected: 0 };
+}
+export let writeHistory = emptyHistory();
+
+export function forgetTrainerWrites() {
+  writeHistory = emptyHistory();
+}
+
+export function noteRejection() {
+  writeHistory.fault = "trainer rejected command";
+  writeHistory.rejected++;
+  writeHistory.revision++;
+}
+
 export function writeControlBytes(bytes) {
   const characteristic = devices.trainer.control;
   const data = Uint8Array.from(bytes);
@@ -93,9 +110,24 @@ export function sendTrainerCommand(bytes, summary) {
     setSendStatus("Demo trainer: " + summary, "ok");
     return true;
   }
+  const history = writeHistory;
+  const rejected = history.rejected;
+  const command = bytes[0] === 0x42 ? bytes[1] | (bytes[2] << 8) : null;
+  history.pending++;
   writeControlBytes(bytes).then(
-    () => setSendStatus("On trainer: " + summary, "ok"),
+    () => {
+      history.pending--;
+      if (history.rejected === rejected) {
+        if (command !== history.command || history.fault) history.revision++;
+        history.command = command;
+        history.fault = null;
+      }
+      setSendStatus("On trainer: " + summary, "ok");
+    },
     (err) => {
+      history.pending--;
+      history.fault = "write failed";
+      history.revision++;
       log("Write failed: " + err.message, "error");
       setSendStatus(
         "The trainer did not accept " + summary + ". See the Bluetooth log.",

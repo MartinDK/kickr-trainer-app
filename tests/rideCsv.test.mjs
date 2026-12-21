@@ -9,7 +9,7 @@ const { devices, ride, telemetry, workout } = await import("../src/state.js");
 const { recordHistorySample, recordHeartRate } = await import("../src/bluetooth.js");
 const { dfaAlpha1 } = await import("../src/hrv.js");
 
-const header = "elapsed_seconds,formatted_time,timestamp_utc,pedal_power_w,trainer_power_w,target_power_w,cadence_rpm,heart_rate_bpm,dfa_a1,normalized_power_w,tss,w_prime_bal_j,segment,segment_elapsed_s,segment_remaining_s,dfa_window_s,rr_count,rr_artifact_pct,dfa_valid,temperature_c";
+const header = "elapsed_seconds,formatted_time,timestamp_utc,pedal_power_w,trainer_power_w,target_power_w,cadence_rpm,heart_rate_bpm,dfa_a1,normalized_power_w,tss,w_prime_bal_j,segment,segment_elapsed_s,segment_remaining_s,dfa_window_s,rr_count,rr_artifact_pct,dfa_valid,temperature_c,erg_command_w,power_match_enabled,power_match_state,power_match_offset_w,power_match_estimated_pct,power_match_proposed_pct,power_match_proposed_command_w,power_match_confidence,power_match_saturated,power_match_valid,power_match_reason,pedal_data_age_ms,trainer_data_age_ms,cadence_data_age_ms,pedal_raw_w,trainer_raw_w,power_match_time_ms,power_match_learned,power_match_ramp,power_match_revision,power_match_fault,power_match_bad_packet,trainer_minus_pedal_w";
 
 test("exact schema, alignment and precision of all recorded fields", () => {
   const sample = {
@@ -18,8 +18,14 @@ test("exact schema, alignment and precision of all recorded fields", () => {
     dfaA1: 0.823456789, np: 201, tss: 4.123456, wPrimeBal: 18000.125,
     segment: 2, segElapsed: 5, segRemaining: 175, dfaWindow: 120,
     rrCount: 287, dfaValid: true,
+    ergCommand: 198, matchEnabled: true, matchState: "tracking", matchOffset: -8.2,
+    matchEstimated: -4.1, matchProposed: -2, matchCommand: 196, matchConfidence: "high",
+    matchSaturated: false, matchValid: true, matchReason: null, pedalAge: 50, trainerAge: 30,
+    cadenceAge: 600, rawPedal: 211, rawTrainer: 204, matchTime: 185001.5,
+    matchLearned: true, matchRamp: false, matchRevision: 2, matchFault: null,
+    matchBadPacket: false, trainerPedalGap: -5,
   };
-  const expected = "185,03:05,2026-12-20T20:03:05.123Z,210,205,200,88,145,0.823456789,201,4.123456,18000.125,2,5,175,120,287,,true,";
+  const expected = "185,03:05,2026-12-20T20:03:05.123Z,210,205,200,88,145,0.823456789,201,4.123456,18000.125,2,5,175,120,287,,true,,198,true,tracking,-8.2,-4.1,-2,196,high,false,true,,50,30,600,211,204,185001.5,true,false,2,,false,-5";
   assert.equal(serializeRideCsv([sample]), header + "\r\n" + expected + "\r\n");
 });
 
@@ -30,14 +36,14 @@ test("missing, non-finite and zero readings retain their positions", () => {
     rrCount: 0, dfaValid: false,
   }]);
   const lines = csv.trimEnd().split("\r\n");
-  for (const line of lines) assert.equal(line.split(",").length, 20);
-  assert.equal(lines[1], ",".repeat(19));
-  assert.equal(lines[2], "0,,,0,,0,0,,,,0,0,,,,,0,,false,");
+  for (const line of lines) assert.equal(line.split(",").length, 43);
+  assert.equal(lines[1], ",".repeat(42));
+  assert.equal(lines[2], "0,,,0,,0,0,,,,0,0,,,,,0,,false," + ",".repeat(23));
 });
 
 test("commas, quotes and embedded line breaks remain in one text field", () => {
   const csv = serializeRideCsv([{ formattedTime: 'one,"two"\r\nthree' }]);
-  assert.equal(csv, header + '\r\n,"one,""two""\r\nthree"' + ",".repeat(18) + "\r\n");
+  assert.equal(csv, header + '\r\n,"one,""two""\r\nthree"' + ",".repeat(41) + "\r\n");
 });
 
 test("local ride date respects local midnight", () => {
@@ -71,12 +77,12 @@ test("recording captures segment boundaries, pause, free ride and DFA initialisa
     ["1", "29", "1"], ["2", "0", "60"], ["", "", ""], ["", "", ""],
   ]);
   for (const row of rows) {
-    assert.equal(row.length, 20);
+    assert.equal(row.length, 43);
     const time = Date.parse(row[2]);
     assert.ok(time >= before && time <= after && row[2].endsWith("Z"));
     assert.deepEqual(row.slice(3, 5), ["", ""]);
     assert.equal(row[8], "");
-    assert.deepEqual(row.slice(15), ["120", "2", "", "false", ""]);
+    assert.deepEqual(row.slice(15, 20), ["120", "2", "", "false", ""]);
   }
 });
 

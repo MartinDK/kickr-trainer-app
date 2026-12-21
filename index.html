@@ -1179,6 +1179,26 @@
           </span>
         </summary>
         <div class="diagnostics-body">
+          <section class="bluetooth-profile" aria-labelledby="powerMatchTitle">
+            <div class="bluetooth-profile-header">
+              <h3 class="bluetooth-profile-title" id="powerMatchTitle">PowerMatch</h3>
+              <label class="terminal-toggle-label">
+                <input type="checkbox" id="powerMatchToggle" class="terminal-toggle-input" autocomplete="off" />
+                Enable PowerMatch diagnostics
+              </label>
+            </div>
+            <p class="card-subtitle">Passive diagnostics only. Proposed commands never change trainer resistance.</p>
+            <div id="matchDetails" hidden>
+              <dl id="matchReadings"></dl>
+              <div class="match-profile">
+                <table>
+                  <caption>Learned profile · weighted means in watts</caption>
+                  <thead><tr><th>Command</th><th>Pedals</th><th>Command − pedals</th><th>Trainer − pedals</th><th>Confidence</th></tr></thead>
+                  <tbody id="matchRows"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
           <!-- Intervals.icu free API integration -->
           <div class="bluetooth-profile" style="margin-bottom: 1rem">
             <div class="bluetooth-profile-header">

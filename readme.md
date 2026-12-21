@@ -32,6 +32,26 @@ precision stored in the ride log.
 | `rr_artifact_pct` | Reserved for RR artefact percentage. Blank because only rejection counts are available |
 | `dfa_valid` | `true` when the existing calculation returned a finite value, otherwise `false`. This flag makes no independent assessment of signal quality |
 | `temperature_c` | Reserved for temperature in °C. Blank because no temperature reading is collected |
+| `erg_command_w` | Last successfully written ERG command, integer W. Recorded even when diagnostics are off. Blank before a write, after disconnect or after a non-ERG write |
+| `power_match_enabled` | Diagnostics toggle, boolean |
+| `power_match_state` | disabled, suspended, learning or tracking |
+| `power_match_offset_w` | Estimated command for the target minus target, W, before proposal limits. Positive means increase command |
+| `power_match_estimated_pct` | Offset divided by prescribed target × 100 |
+| `power_match_proposed_pct` | Rounded proposal minus target, divided by target × 100 |
+| `power_match_proposed_command_w` | Hypothetical integer command in W, never sent |
+| `power_match_confidence` | none, low or high, referring to support for the inverse estimate |
+| `power_match_saturated` | True when the estimated correction reaches or exceeds 10% and the proposal is at that integer boundary |
+| `power_match_valid` | True when this row is eligible for a learning window. A later fault can discard that window |
+| `power_match_reason` | Suspension reason or compensation limit, otherwise blank |
+| `pedal_data_age_ms`, `trainer_data_age_ms`, `cadence_data_age_ms` | Time since each most recent packet or crank update, ms |
+| `pedal_raw_w`, `trainer_raw_w` | Latest individual packet values in W, possibly stale. Check ages |
+| `power_match_time_ms` | Unrounded ride clock in ms used for window timing |
+| `power_match_learned` | True if a new window was added on this row |
+| `power_match_ramp` | True for a sloping workout segment even when its rounded target stays unchanged |
+| `power_match_revision` | Connection-local counter for command changes, failures and recovery. Detects changes between samples |
+| `power_match_fault` | Input fault such as pending write, failed write, disconnection or pause |
+| `power_match_bad_packet` | True if the three-second buffer contains zero, invalid power or a reading over 25% from the written command |
+| `trainer_minus_pedal_w` | Reported trainer minus pedal power in W from the two smoothed columns, independent of command history |
 
 Power readings for each source are averaged over packets received in the
 preceding three seconds, including the current sample. Adjacent rows can share
@@ -39,6 +59,78 @@ packets. Power metrics use the rounded pedal mean when available and fall back
 to the trainer mean. All three segment fields are blank during free riding
 and pauses. The fallback filename uses the local ride start date, or the local
 date of the first sample if the start time is missing.
+
+## PowerMatch diagnostics
+
+Open **Bluetooth log, Intervals.icu & diagnostics → Enable PowerMatch diagnostics**.
+The toggle starts off. Ride normally in ERG with both power sources connected.
+Proposed commands are estimates only. PowerMatch has no Bluetooth access and
+never sends a command. Demo data is excluded. Disabling pauses collection
+and clears the current window. Ride data reset also clears the profile.
+Nothing is saved for the next ride.
+
+### Reading the panel
+
+- **Disabled** skips estimation. **Waiting** appears before the first sample.
+- **Suspended** shows a transition, ramp, pause, unavailable ERG command or
+  telemetry problem. Discard the partial window and hold adjustments. A change
+  in prescription can still change the displayed proposal.
+- **Learning** collects stable data. From a fresh start at 1 Hz, expect the
+  first observation at about 27 s and an established point at about 42 s.
+- **Tracking** displays a bounded proposal. Confidence is **none** without
+  two windows at any one command, **high** at a supported output or between
+  supported outputs with a unique rising inverse, and **low** outside support
+  or for ambiguous inverses. These are coverage labels, not probabilities.
+  The table counts accepted windows per command.
+
+### How it learns
+
+The observer samples the existing rounded three-second power means and cadence
+on the ride tick. It indexes windows by the integer watts in completed Wahoo
+writes. A write completion records transport success only. Pending commands,
+failed writes and reported rejections block learning. A proposed value is
+never a measurement or an input to the write queue.
+
+After a 12 s transition hold, time-weighted 15 s windows are evaluated every
+15 s. A changed target or command, including an intervening write revision,
+starts a new hold. Ramps are excluded throughout. Raw packet checks catch
+dropouts hidden by smoothing. Missing, stale or repeated packet timestamps,
+coasting, sudden cadence loss, power excursions, long sampling gaps and
+excessive variation discard the window. Allow at least three seconds to flush
+unreliable data and a full stable window before resuming adjustments.
+A constant watt reading with fresh packets and advancing crank data may be
+legitimate, especially for a trainer reporting its set point. Replayed values
+with fresh timestamps cannot always be distinguished from steady riding.
+
+At each command the observation is command minus mean pedal W. Trainer minus
+pedal W is tracked separately. The largest coefficient of variation of pedal
+power, trainer power and cadence reduces the weight of noisy windows. Above
+5% the window is rejected. The first two windows form a weighted mean.
+Subsequent low-noise consecutive windows have a gain of 0.25. After longer
+gaps the prior weight decays toward half its usual value with a ten-minute
+time constant. Time changes only the weighting. Drift can go either way and
+each workload updates independently.
+
+Connect supported command and estimated pedal pairs with straight lines.
+Invert the line at the prescribed pedal target to estimate command watts.
+For example, 120 W producing 114 W and 240 W producing 216 W imply 180 W for
+a 165 W target, a +15 W estimate. Outside support, retain the nearest offset
+for up to one offset magnitude beyond the measured output, then taper it to
+zero over 25% of that command. Ambiguous or falling segments give zero
+correction. Sparse data, sensor bias and changing equipment conditions limit
+accuracy. Proposed responses have not been measured at the pedals.
+
+The internal offset is bounded at ±16%. New intervals can start with up to
+4% learned correction. Target changes within 5% carry the previous correction
+in watts to preserve direction. Every four seconds the proposal moves toward
+the estimate by at most 1% of the target, retaining fractional watts. The
+deadband is the larger of 2 W and 1% of target. At saturation the proposal
+can finish moving to the boundary. Integer rounding is clamped inward to
+±10% of the original target. Parameters are in `src/powerMatch.js`.
+The ride CSV appends the diagnostics after `temperature_c`. Blank estimates
+mean unavailable. For offline review use the unrounded ride clock, the two
+smoothed power columns, cadence, command, raw values, ages and validation
+flags. The CSV captures tick snapshots, not every Bluetooth notification.
 
 ## Beat-by-beat RR companion CSV
 
@@ -96,7 +188,7 @@ cumulative demeaned profile, overlapping linear fits at sizes 4–16 with stride
 one, and the log-log slope of positive RMS fluctuations (at least three sizes).
 Rejected intervals stay in the file only and are excluded from the DFA input.
 
-Run the CSV regression tests with Node.js 20.11 or later.
+Run the regression tests with Node.js 20.11 or later.
 
 ```sh
 node --experimental-default-type=module --test tests/*.test.mjs

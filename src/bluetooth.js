@@ -1,4 +1,5 @@
 // bluetooth.js — Web Bluetooth connections, packet parsing, and demo data generator
+import { powerMatch, settings } from "./powerMatch.js";
 import { renderDriftTable } from "./drift.js";
 import { pushDfaSample, dfaVerdict } from "./dfaZone.js";
 import { testStatus } from "./workout/testState.js";
@@ -27,6 +28,9 @@ import {
   updateTestBadges,
 } from "./ui/cockpit.js";
 import {
+  forgetTrainerWrites,
+  noteRejection,
+  writeHistory,
   sendActiveTarget,
   setSendStatus,
   targetSummary,
@@ -129,6 +133,8 @@ export function resetDevice(kind) {
     telemetry.gapPending = true;
     $("liveRrDisplay").textContent = "--";
   } else {
+    powerMatch.restart();
+    if (kind === "trainer") forgetTrainerWrites();
     telemetry.power[kind] = [];
     telemetry.crank[kind] = null;
     telemetry.cadence[kind] = null;
@@ -338,13 +344,15 @@ function handleControlResponse(view) {
       (rejected ? " rejected by trainer" : ""),
     rejected ? "warning" : "data",
   );
-  if (rejected)
+  if (rejected) {
+    noteRejection();
     setSendStatus(
       "Trainer rejected command 0x" +
         view.getUint8(1).toString(16) +
         ". See the Bluetooth log.",
       "warn",
     );
+  }
 }
 
 function handlePowerPacket(kind, view) {
@@ -609,6 +617,82 @@ export function renderLive(now = Date.now()) {
   drawPowerChart();
 }
 
+function matchSample(now, target, trainer, pedals, cadence, info) {
+  const pedal = telemetry.power.pedals.at(-1);
+  const kickr = telemetry.power.trainer.at(-1);
+  const crank = telemetry.cadence.pedals ?? telemetry.cadence.trainer;
+  const { command, pending, revision } = writeHistory;
+  const ramp =
+    !!info &&
+    info.segment < workout.points.length &&
+    workout.points[info.segment - 1].v !== workout.points[info.segment].v;
+  let fault = writeHistory.fault;
+  if (pending) fault = "write pending";
+  if (ride.targetSource === "workout" && !workout.playing)
+    fault = "workout paused";
+  if (devices.trainer.demo || devices.pedals.demo) fault = "demo data";
+  if (
+    devices.trainer.state !== "connected" ||
+    devices.pedals.state !== "connected"
+  )
+    fault = "disconnected";
+
+  // Check every packet contributing to the existing smoothed measurements.
+  const badPacket =
+    command != null &&
+    [telemetry.power.pedals, telemetry.power.trainer].some((stream) =>
+      stream.some(
+        ({ t, w }) =>
+          now - t <= settings.smoothing &&
+          (!(w > 0) || Math.abs(w - command) > settings.maxDeviation * command),
+      ),
+    );
+  const input = {
+    time: ride.seconds * 1000,
+    target,
+    command,
+    revision,
+    fault,
+    ramp,
+    pedal: pedals,
+    trainer,
+    cadence,
+    badPacket,
+    rawPedal: pedal?.w,
+    rawTrainer: kickr?.w,
+    pedalAge: pedal ? now - pedal.t : null,
+    trainerAge: kickr ? now - kickr.t : null,
+    cadenceAge: crank ? now - crank.at : null,
+  };
+  const result = powerMatch.sample(input);
+  return {
+    ergCommand: command,
+    matchEnabled: result.enabled,
+    matchState: result.state,
+    matchOffset: result.offset,
+    matchEstimated: result.estimatedPct,
+    matchProposed: result.proposedPct,
+    matchCommand: result.proposed,
+    matchConfidence: result.confidence,
+    matchSaturated: result.saturated,
+    matchValid: result.valid,
+    matchReason: result.reason,
+    pedalAge: input.pedalAge,
+    trainerAge: input.trainerAge,
+    cadenceAge: input.cadenceAge,
+    rawPedal: input.rawPedal,
+    rawTrainer: input.rawTrainer,
+    matchTime: input.time,
+    matchLearned: result.learned,
+    matchRamp: ramp,
+    matchRevision: revision,
+    matchFault: fault,
+    matchBadPacket: badPacket,
+    trainerPedalGap:
+      trainer == null || pedals == null ? null : trainer - pedals,
+  };
+}
+
 export function recordHistorySample(now, elapsedSeconds = 1) {
   if (
     devices.trainer.state !== "connected" &&
@@ -664,6 +748,7 @@ export function recordHistorySample(now, elapsedSeconds = 1) {
     hr,
     cadence: cadenceObj ? cadenceObj.rpm : null,
     ...dfa,
+    ...matchSample(now, target, trainer, pedals, cadenceObj?.rpm, wInfo),
     segment: inInterval ? pos.index : null,
     segElapsed: inInterval
       ? Math.round(workout.elapsed - wInfo.segmentStart)

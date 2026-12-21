@@ -22,6 +22,8 @@
 // ============================================================
 // IMPORTS
 // ============================================================
+import { powerMatch } from "./powerMatch.js";
+import { renderPowerMatch } from "./ui/powerMatch.js";
 import { isAetTest, showAetResult } from "./workout/aetResult.js";
 import {
   $,
@@ -128,6 +130,8 @@ function resetRideData() {
   ride.startedAt = null;
   telemetry.history = [];
   telemetry.fullRideLog = [];
+  powerMatch.reset();
+  renderPowerMatch();
   resetRrData();
   resetPowerMetrics();
   $("liveRrDisplay").textContent = "--";
@@ -548,8 +552,15 @@ $("btn-clear-console").addEventListener("click", () => {
   $("terminalLog").replaceChildren();
   log("Console cleared.");
 });
+$("powerMatchToggle").checked = false;
+$("powerMatchToggle").addEventListener("change", (event) => {
+  powerMatch.enable(event.target.checked);
+  renderPowerMatch();
+});
+
 // Scroll the log to the newest line whenever the diagnostics panel opens or closes.
 $("diagnosticsPanel").addEventListener("toggle", () => {
+  renderPowerMatch();
   const output = $("terminalLog");
   if (output) output.scrollTop = output.scrollHeight;
 });
@@ -707,6 +718,7 @@ function tick() {
     recordHistorySample(now, elapsedSeconds);
     renderLive(now);
     syncEndRideButton();
+    renderPowerMatch();
   } catch (err) {
     console.error("tick failed", err);
   }
