@@ -135,17 +135,23 @@ function renderPowerCorr() {
     return;
   }
 
+  const isDemo = Boolean(devices.trainer.demo || devices.pedals.demo);
+  const tagDemo = (label) =>
+    isDemo ? (label ? "demo · " + label : "demo") : label || "\u00a0";
+
   const sample = telemetry.fullRideLog.at(-1);
   if (!sample?.matchEnabled) {
     valueEl.textContent = "--";
-    subEl.textContent = "learning";
+    subEl.textContent = tagDemo("learning");
     return;
   }
 
   const offset = sample.matchOffset;
   if (offset == null || !Number.isFinite(offset)) {
     valueEl.textContent = "--";
-    subEl.textContent = sample.matchState === "learning" ? "learning" : "\u00a0";
+    subEl.textContent = tagDemo(
+      sample.matchState === "learning" ? "learning" : "",
+    );
     return;
   }
 
@@ -154,13 +160,13 @@ function renderPowerCorr() {
   valueEl.textContent = normalized > 0 ? "+" + normalized : String(normalized);
 
   if (sample.matchSaturated) {
-    subEl.textContent = "sat";
+    subEl.textContent = tagDemo("sat");
   } else if (sample.matchConfidence === "low") {
-    subEl.textContent = "low conf";
+    subEl.textContent = tagDemo("low conf");
   } else if (sample.matchState === "learning") {
-    subEl.textContent = "learning";
+    subEl.textContent = tagDemo("learning");
   } else {
-    subEl.textContent = "\u00a0";
+    subEl.textContent = tagDemo("");
   }
 }
 

@@ -207,6 +207,7 @@ export async function connectDevice(kind) {
 
     d.state = "connected";
     d.demo = false;
+    syncMatchMode();
     renderDevice(kind);
     log("Connected: " + d.name, "success");
     if (kind === "trainer") onTrainerReady();
@@ -307,6 +308,7 @@ function connectDemoDevice(kind) {
     control: null,
     name: d.demoName,
   });
+  syncMatchMode();
   renderDevice(kind);
   log("Demo " + d.role + " connected. Its values are simulated.", "warning");
   if (kind === "trainer") onTrainerReady();
@@ -394,8 +396,7 @@ function handlePowerPacket(kind, view) {
   recordPower(kind, watts, rpm);
 }
 
-export function recordPower(kind, watts, rpm) {
-  const now = Date.now();
+export function recordPower(kind, watts, rpm, now = Date.now()) {
   const samples = telemetry.power[kind];
   samples.push({ t: now, w: watts });
   while (samples.length && now - samples[0].t > 3000) samples.shift();
@@ -617,7 +618,20 @@ export function renderLive(now = Date.now()) {
   drawPowerChart();
 }
 
+let lastMatchDemo = null;
+
+function syncMatchMode() {
+  const isDemo = Boolean(devices.trainer.demo || devices.pedals.demo);
+  if (lastMatchDemo !== null && lastMatchDemo !== isDemo) {
+    powerMatch.reset();
+    forgetTrainerWrites();
+  }
+  lastMatchDemo = isDemo;
+}
+
 function matchSample(now, target, trainer, pedals, cadence, info) {
+  syncMatchMode();
+
   const pedal = telemetry.power.pedals.at(-1);
   const kickr = telemetry.power.trainer.at(-1);
   const crank = telemetry.cadence.pedals ?? telemetry.cadence.trainer;
@@ -630,7 +644,6 @@ function matchSample(now, target, trainer, pedals, cadence, info) {
   if (pending) fault = "write pending";
   if (ride.targetSource === "workout" && !workout.playing)
     fault = "workout paused";
-  if (devices.trainer.demo || devices.pedals.demo) fault = "demo data";
   if (
     devices.trainer.state !== "connected" ||
     devices.pedals.state !== "connected"
@@ -827,6 +840,8 @@ export function generateDemoData(now) {
     recordPower(
       "trainer",
       Math.max(0, Math.round(riderPower + (Math.random() - 0.5) * 12)),
+      undefined,
+      now,
     );
   }
   if (isDemo("hr")) {
@@ -859,6 +874,7 @@ export function generateDemoData(now) {
       "pedals",
       Math.max(0, Math.round(riderPower * 1.02 + (Math.random() - 0.5) * 16)),
       cadence,
+      now,
     );
   }
   if (

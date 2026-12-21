@@ -258,7 +258,9 @@ globalThis.document = {
 };
 const { devices, workout, telemetry, ride } = await import("../src/state.js");
 const { applyWorkoutTarget } = await import("../src/workout/workout.js");
-const { recordHistorySample } = await import("../src/bluetooth.js");
+const { generateDemoData, recordHistorySample } = await import(
+  "../src/bluetooth.js"
+);
 const trainer = await import("../src/trainer.js");
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -486,4 +488,154 @@ test("diagnostic panel separates measured watts, estimate and rounded proposal",
   powerMatch.enable(false);
   renderPowerMatch();
   assert.equal(panel.matchDetails.hidden, true);
+});
+
+test("demo mode learns from simulated ERG writes without Bluetooth writes and resets on mode switch", () => {
+  const bluetoothWrites = [];
+  trainer.forgetTrainerWrites();
+  powerMatch.reset();
+  powerMatch.enable(true);
+  Object.assign(devices.trainer, {
+    state: "connected",
+    demo: true,
+    control: {
+      properties: { write: true },
+      async writeValueWithResponse(bytes) {
+        bluetoothWrites.push([...bytes]);
+      },
+      async writeValueWithoutResponse(bytes) {
+        bluetoothWrites.push([...bytes]);
+      },
+    },
+  });
+  Object.assign(devices.pedals, {
+    state: "connected",
+    demo: true,
+  });
+  ride.target = { kind: "erg", value: 200 };
+  ride.targetSource = "manual";
+  telemetry.fullRideLog = [];
+
+  // Observe the transition into demo mode before sending the demo ERG command.
+  recordHistorySample(199000);
+
+  assert.equal(
+    trainer.sendTrainerCommand(trainer.commands.erg(200), "ERG 200 W"),
+    true,
+  );
+  assert.equal(bluetoothWrites.length, 0);
+  assert.equal(trainer.writeHistory.command, 200);
+  assert.equal(trainer.writeHistory.fault, null);
+
+  for (let t = 0; t < 60; t++) {
+    ride.seconds = t;
+    const now = 200000 + t * 1000;
+    telemetry.power.trainer = [{ t: now, w: 200 }];
+    telemetry.power.pedals = [{ t: now, w: 204 }]; // +2% demo pedal bias
+    telemetry.cadence.pedals = { rpm: 90, at: now };
+    recordHistorySample(now);
+  }
+
+  const demoRow = telemetry.fullRideLog.at(-1);
+  assert.equal(demoRow.ergCommand, 200);
+  assert.equal(demoRow.matchFault, null);
+  assert.equal(demoRow.matchValid, true);
+  assert.ok(demoRow.matchOffset < 0, `expected negative offset, got ${demoRow.matchOffset}`);
+  assert.equal(powerMatch.points().length, 1);
+  assert.equal(bluetoothWrites.length, 0);
+
+  // Switch demo -> real: profile and writeHistory must reset automatically
+  devices.trainer.demo = false;
+  devices.pedals.demo = false;
+  ride.seconds = 60;
+  const switchNow = 260000;
+  telemetry.power.trainer = [{ t: switchNow, w: 200 }];
+  telemetry.power.pedals = [{ t: switchNow, w: 200 }];
+  telemetry.cadence.pedals = { rpm: 90, at: switchNow };
+  recordHistorySample(switchNow);
+
+  const realRow = telemetry.fullRideLog.at(-1);
+  assert.equal(powerMatch.points().length, 0);
+  assert.equal(trainer.writeHistory.command, null);
+  assert.equal(realRow.ergCommand, null);
+  assert.equal(realRow.matchOffset, null);
+  assert.equal(bluetoothWrites.length, 0);
+
+  // Restore demo -> real clean state for subsequent tests if any
+  devices.trainer.demo = false;
+  devices.pedals.demo = false;
+});
+
+test("steady 150 W demo mode leaves transition, learns, and tracks past 60 s even when Date.now advances mid-tick", (t) => {
+  const realDateNow = Date.now;
+  const realRandom = Math.random;
+  t.after(() => {
+    Date.now = realDateNow;
+    Math.random = realRandom;
+    devices.trainer.demo = false;
+    devices.pedals.demo = false;
+    devices.hr.state = "idle";
+    devices.hr.demo = false;
+  });
+
+  // Deterministic zero-noise demo readings (trainer = 150 W, pedals = 153 W).
+  Math.random = () => 0.5;
+
+  trainer.forgetTrainerWrites();
+  powerMatch.reset();
+  powerMatch.enable(true);
+  Object.assign(devices.trainer, {
+    state: "connected",
+    demo: true,
+    control: null,
+  });
+  Object.assign(devices.pedals, { state: "connected", demo: true });
+  Object.assign(devices.hr, { state: "idle", demo: false });
+  ride.target = { kind: "erg", value: 150 };
+  ride.targetSource = "manual";
+  telemetry.power.trainer = [];
+  telemetry.power.pedals = [];
+  telemetry.cadence.trainer = null;
+  telemetry.cadence.pedals = null;
+  telemetry.fullRideLog = [];
+
+  // Observe transition into demo mode, then issue simulated 150 W ERG write.
+  ride.seconds = 0;
+  recordHistorySample(299000);
+  powerMatch.reset();
+  assert.equal(
+    trainer.sendTrainerCommand(trainer.commands.erg(150), "ERG 150 W"),
+    true,
+  );
+  telemetry.fullRideLog = [];
+
+  for (let s = 0; s <= 65; s++) {
+    ride.seconds = s;
+    const tickNow = 300000 + s * 1000;
+    // Simulate accelerated test-mode Date.now() ticking forward during generateDemoData().
+    Date.now = () => tickNow + 5;
+    generateDemoData(tickNow);
+    recordHistorySample(tickNow);
+  }
+
+  const rows = telemetry.fullRideLog;
+  // Initial 12 s hold is transition.
+  assert.equal(rows[0].matchState, "suspended");
+  assert.equal(rows[0].matchReason, "transition");
+  // After 12 s hold, leaves transition and enters learning.
+  assert.equal(rows[12].matchState, "learning");
+  assert.equal(rows[12].matchReason, null);
+  assert.equal(rows[12].pedalAge, 0);
+  assert.equal(rows[12].trainerAge, 0);
+  assert.equal(rows[12].cadenceAge, 0);
+  // By t = 60 s, two 15 s windows have been learned -> tracking with negative offset (~-3 W).
+  assert.equal(rows[60].matchState, "tracking");
+  assert.equal(rows[60].matchReason, null);
+  assert.equal(rows[60].ergCommand, 150);
+  assert.equal(rows[60].pedals, 153);
+  assert.ok(
+    rows[60].matchOffset < 0,
+    `expected negative offset at t=60s, got ${rows[60].matchOffset}`,
+  );
+  assert.equal(rows[65].matchState, "tracking");
 });
