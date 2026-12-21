@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { PowerMatch, powerMatch } from "../src/powerMatch.js";
+import {
+  PowerMatch,
+  activeSettings,
+  getActiveErgOffset,
+  powerMatch,
+} from "../src/powerMatch.js";
 
 function rideFixture(start = 0) {
   const pm = new PowerMatch();
@@ -467,24 +472,67 @@ test("diagnostic panel separates measured watts, estimate and rounded proposal",
     },
   ];
   renderPowerMatch();
-  assert.deepEqual(
-    panel.matchReadings.children.map((tile) => tile.children[1].textContent),
-    [
-      "tracking",
-      "200 W",
-      "200 W",
-      "199 W",
-      "188 W",
-      "12.0 W",
-      "202 W",
-      "low",
-      "—",
-    ],
-  );
+  const byLabel = () =>
+    Object.fromEntries(
+      panel.matchReadings.children.map((tile) => [
+        tile.children[0].textContent,
+        tile.children[1].textContent,
+      ]),
+    );
+  assert.deepEqual(byLabel(), {
+    Mode: "Passive",
+    State: "tracking",
+    "Raw target": "200 W",
+    "Sent ERG": "200 W",
+    Trainer: "199 W",
+    Pedals: "188 W",
+    "Passive est.": "12.0 W",
+    "Applied offset": "0 W (passive)",
+    "Proposed ERG": "202 W",
+    Confidence: "low",
+    "Active gate": "passive",
+    Reason: "—",
+  });
   assert.deepEqual(
     panel.matchRows.children[0].children.map((cell) => cell.textContent),
     [200, "188.0", "12.0", "11.0", "Established (2)"],
   );
+
+  powerMatch.setActive(true);
+  telemetry.fullRideLog = [
+    {
+      matchEnabled: true,
+      matchActive: true,
+      matchState: "tracking",
+      target: 200,
+      matchRawTarget: 200,
+      matchSentTarget: 212,
+      ergCommand: 212,
+      trainer: 212,
+      pedals: 200,
+      matchOffset: 12,
+      matchAppliedOffset: 12,
+      matchCommand: 212,
+      matchConfidence: "high",
+      matchActiveReason: "active",
+    },
+  ];
+  renderPowerMatch();
+  assert.deepEqual(byLabel(), {
+    Mode: "Active",
+    State: "tracking",
+    "Raw target": "200 W",
+    "Sent ERG": "212 W",
+    Trainer: "212 W",
+    Pedals: "200 W",
+    "Passive est.": "12.0 W",
+    "Applied offset": "+12 W",
+    "Proposed ERG": "212 W",
+    Confidence: "high",
+    "Active gate": "active",
+    Reason: "—",
+  });
+
   powerMatch.enable(false);
   renderPowerMatch();
   assert.equal(panel.matchDetails.hidden, true);
@@ -638,4 +686,348 @@ test("steady 150 W demo mode leaves transition, learns, and tracks past 60 s eve
     `expected negative offset at t=60s, got ${rows[60].matchOffset}`,
   );
   assert.equal(rows[65].matchState, "tracking");
+});
+
+// ============================================================
+// Phase 2: Active ERG Compensation
+// ============================================================
+
+test("active ERG offset returns 0 W when off, passive, learning, suspended, stale, or low conf", () => {
+  const { pm, run, tick } = rideFixture(0);
+
+  // Off
+  pm.enable(false);
+  let res = pm.getActiveErgOffset(200, 1000);
+  assert.equal(res.appliedOffset, 0);
+  assert.equal(res.sentTarget, 200);
+  assert.equal(res.reason, "off");
+
+  // Passive (enabled = true, active = false)
+  pm.enable(true);
+  run(60, 200, 190);
+  res = pm.getActiveErgOffset(200, 59000);
+  assert.equal(res.appliedOffset, 0);
+  assert.equal(res.sentTarget, 200);
+  assert.equal(res.reason, "passive");
+
+  // Learning (active = true, profile not yet established)
+  const fresh = rideFixture(0);
+  fresh.pm.setActive(true);
+  fresh.run(20, 200, 190); // still in learning (< 2 windows)
+  res = fresh.pm.getActiveErgOffset(200, 19000);
+  assert.equal(res.appliedOffset, 0);
+  assert.equal(res.sentTarget, 200);
+  assert.equal(res.reason, "learning");
+
+  // Suspended (transition on target change)
+  pm.setActive(true);
+  run(60, 200, 190);
+  // Confirm tracking first
+  assert.equal(pm.lastSample.state, "tracking");
+  res = pm.getActiveErgOffset(200, 119000);
+  assert.equal(res.appliedOffset, 1); // slews +1 W from 0
+  // Target jump triggers transition -> fail safe to 0 W immediately
+  const trans = tick(200, 190, { target: 250 });
+  assert.equal(trans.state, "suspended");
+  assert.equal(trans.reason, "transition");
+  res = pm.getActiveErgOffset(250, 120000);
+  assert.equal(res.appliedOffset, 0);
+  assert.equal(res.sentTarget, 250);
+  assert.equal(res.reason, "transition");
+
+  // Stale (now > lastSampleAt + maxAge)
+  const staleFixture = rideFixture(0);
+  staleFixture.pm.setActive(true);
+  staleFixture.run(60, 200, 190);
+  const activeStep = staleFixture.pm.getActiveErgOffset(200, 59000);
+  assert.equal(activeStep.appliedOffset, 1);
+  // Advance wall clock by 5 s without new samples -> stale -> fail safe to 0 W
+  const staleRes = staleFixture.pm.getActiveErgOffset(200, 64000);
+  assert.equal(staleRes.appliedOffset, 0);
+  assert.equal(staleRes.sentTarget, 200);
+  assert.equal(staleRes.reason, "stale");
+  assert.equal(staleFixture.pm.activeApplied, 0);
+
+  // Low confidence (extrapolating far from learned target)
+  const lowConf = rideFixture(0);
+  lowConf.pm.setActive(true);
+  lowConf.run(60, 150, 140);
+  const farRes = lowConf.pm.getActiveErgOffset(240, 59000);
+  assert.equal(farRes.appliedOffset, 0);
+  assert.equal(farRes.sentTarget, 240);
+  assert.equal(farRes.reason, "low conf");
+});
+
+test("active ERG offset applies positive (real-like) and negative (demo-like) offsets with integer rounding", () => {
+  // Real-like: trainer 200 W, pedals 190 W -> +10 W offset -> sentTarget converges to 210 W
+  const real = rideFixture(0);
+  real.pm.setActive(true);
+  real.run(60, 200, 190);
+  let last;
+  for (let s = 0; s < 15; s++) {
+    last = real.pm.getActiveErgOffset(200, 59000 + s * 1000);
+    real.pm.lastSampleAt = 59000 + s * 1000;
+  }
+  assert.equal(last.appliedOffset, 10);
+  assert.equal(last.sentTarget, 210);
+  assert.equal(Number.isInteger(last.sentTarget), true);
+  assert.equal(last.reason, "active");
+
+  // Demo-like: trainer 150 W, pedals 153 W -> -3 W offset -> sentTarget converges to 147 W
+  const demoPm = rideFixture(0);
+  demoPm.pm.setActive(true);
+  demoPm.run(60, 150, 153);
+  for (let s = 0; s < 5; s++) {
+    last = demoPm.pm.getActiveErgOffset(150, 59000 + s * 1000);
+    demoPm.pm.lastSampleAt = 59000 + s * 1000;
+  }
+  assert.equal(last.appliedOffset, -3);
+  assert.equal(last.sentTarget, 147);
+  assert.equal(Number.isInteger(last.sentTarget), true);
+
+  // Fractional raw target and fractional offset round to safe integer watts
+  const frac = rideFixture(0);
+  frac.pm.setActive(true);
+  frac.run(60, 150, 152.4); // offset = -2.4 W
+  for (let s = 0; s < 5; s++) {
+    last = frac.pm.getActiveErgOffset(150, 59000 + s * 1000);
+    frac.pm.lastSampleAt = 59000 + s * 1000;
+  }
+  assert.equal(last.sentTarget, 148);
+  assert.equal(last.appliedOffset, -2);
+  assert.equal(Number.isInteger(last.sentTarget), true);
+});
+
+test("active ERG offset hard clamps at ±25 W, caps ±15% on low targets, and slew-rate limits jumps", () => {
+  // Hard clamp +25 W at 200 W (raw offset +32 W > 25 W, 15% of 200 = 30 W)
+  const high = rideFixture(0);
+  high.pm.setActive(true);
+  high.run(60, 200, 165); // offset capped internally at 32 W -> active hard clamp at 25 W
+
+  // Verify slew-rate limit on sudden jump: max 1 W/s (and max 2 W per write on large dt)
+  const step1 = high.pm.getActiveErgOffset(200, 59000);
+  assert.equal(step1.appliedOffset, 1);
+  assert.equal(step1.clamped, true);
+  assert.equal(step1.reason, "clamped");
+
+  high.pm.lastSampleAt = 60000;
+  const step2 = high.pm.getActiveErgOffset(200, 60000);
+  assert.equal(step2.appliedOffset, 2);
+
+  // Even if 10s elapsed since last write, a single write is capped at maxSlewPerWrite (2 W)
+  high.pm.lastSampleAt = 70000;
+  const stepJump = high.pm.getActiveErgOffset(200, 70000);
+  assert.equal(stepJump.appliedOffset, 2 + activeSettings.maxSlewPerWrite);
+
+  // Converge fully to +25 W hard clamp
+  let settled;
+  for (let s = 1; s <= 30; s++) {
+    const t = 70000 + s * 1000;
+    high.pm.lastSampleAt = t;
+    settled = high.pm.getActiveErgOffset(200, t);
+  }
+  assert.equal(settled.appliedOffset, 25);
+  assert.equal(settled.sentTarget, 225);
+  assert.equal(settled.clamped, true);
+  assert.equal(settled.reason, "clamped");
+
+  // Hard clamp -25 W at 200 W
+  const neg = rideFixture(0);
+  neg.pm.setActive(true);
+  neg.run(60, 200, 235);
+  for (let s = 0; s < 30; s++) {
+    const t = 59000 + s * 1000;
+    neg.pm.lastSampleAt = t;
+    settled = neg.pm.getActiveErgOffset(200, t);
+  }
+  assert.equal(settled.appliedOffset, -25);
+  assert.equal(settled.sentTarget, 175);
+  assert.equal(settled.clamped, true);
+
+  // Relative ±15% cap on low-power recovery interval (100 W -> max ±15 W)
+  const low = rideFixture(0);
+  low.pm.setActive(true);
+  low.run(60, 100, 84); // 16 W offset > 15% of 100 W (15 W)
+  for (let s = 0; s < 20; s++) {
+    const t = 59000 + s * 1000;
+    low.pm.lastSampleAt = t;
+    settled = low.pm.getActiveErgOffset(100, t);
+  }
+  assert.equal(settled.appliedOffset, 15);
+  assert.equal(settled.sentTarget, 115);
+  assert.equal(settled.clamped, true);
+});
+
+test("active ERG compensation resets on demo <-> real mode switch", (t) => {
+  const realDateNow = Date.now;
+  const realRandom = Math.random;
+  t.after(() => {
+    Date.now = realDateNow;
+    Math.random = realRandom;
+    powerMatch.enable(false);
+    devices.trainer.demo = false;
+    devices.pedals.demo = false;
+  });
+
+  Math.random = () => 0.5;
+  trainer.forgetTrainerWrites();
+  powerMatch.reset();
+  powerMatch.enable(true);
+  powerMatch.setActive(true);
+  Object.assign(devices.trainer, {
+    state: "connected",
+    demo: true,
+    control: null,
+  });
+  Object.assign(devices.pedals, { state: "connected", demo: true });
+  ride.target = { kind: "erg", value: 150 };
+  ride.targetSource = "manual";
+  telemetry.power.trainer = [];
+  telemetry.power.pedals = [];
+  telemetry.cadence.trainer = null;
+  telemetry.cadence.pedals = null;
+  telemetry.fullRideLog = [];
+
+  ride.seconds = 0;
+  recordHistorySample(400000);
+  powerMatch.reset();
+  powerMatch.setActive(true);
+  trainer.sendTrainerCommand(trainer.commands.erg(150), "ERG 150 W", {
+    now: 400000,
+  });
+  telemetry.fullRideLog = [];
+
+  for (let s = 0; s <= 55; s++) {
+    ride.seconds = s;
+    const now = 401000 + s * 1000;
+    Date.now = () => now;
+    generateDemoData(now);
+    recordHistorySample(now);
+  }
+  assert.equal(trainer.writeHistory.sentTarget, 147);
+  assert.equal(powerMatch.activeApplied, -3);
+
+  // Switch demo -> real: active slew/offset state, profile, and writeHistory must reset
+  devices.trainer.demo = false;
+  devices.pedals.demo = false;
+  const switchNow = 457000;
+  Date.now = () => switchNow;
+  ride.seconds = 56;
+  telemetry.power.trainer = [{ t: switchNow, w: 150 }];
+  telemetry.power.pedals = [{ t: switchNow, w: 150 }];
+  telemetry.cadence.pedals = { rpm: 90, at: switchNow };
+  recordHistorySample(switchNow);
+
+  assert.equal(powerMatch.points().length, 0);
+  assert.equal(powerMatch.activeApplied, 0);
+  assert.equal(powerMatch.activeLastAt, null);
+  assert.equal(trainer.writeHistory.command, null);
+  assert.equal(trainer.writeHistory.sentTarget, null);
+  assert.equal(getActiveErgOffset(150, switchNow).appliedOffset, 0);
+});
+
+test("closed-loop demo convergence at 150 W smoothly converges sentTarget to 147 W and pedals to 150 W without oscillation", (t) => {
+  const realDateNow = Date.now;
+  const realRandom = Math.random;
+  t.after(() => {
+    Date.now = realDateNow;
+    Math.random = realRandom;
+    powerMatch.enable(false);
+    devices.trainer.demo = false;
+    devices.pedals.demo = false;
+    devices.hr.state = "idle";
+    devices.hr.demo = false;
+  });
+
+  Math.random = () => 0.5;
+  const bluetoothWrites = [];
+  trainer.forgetTrainerWrites();
+  powerMatch.reset();
+  powerMatch.enable(true);
+  powerMatch.setActive(true);
+  Object.assign(devices.trainer, {
+    state: "connected",
+    demo: true,
+    control: {
+      properties: { write: true },
+      async writeValueWithResponse(bytes) {
+        bluetoothWrites.push([...bytes]);
+      },
+      async writeValueWithoutResponse(bytes) {
+        bluetoothWrites.push([...bytes]);
+      },
+    },
+  });
+  Object.assign(devices.pedals, { state: "connected", demo: true });
+  Object.assign(devices.hr, { state: "idle", demo: false });
+  ride.target = { kind: "erg", value: 150 };
+  ride.targetSource = "manual";
+  telemetry.power.trainer = [];
+  telemetry.power.pedals = [];
+  telemetry.cadence.trainer = null;
+  telemetry.cadence.pedals = null;
+  telemetry.fullRideLog = [];
+
+  // Enter demo mode, then issue initial 150 W ERG command
+  ride.seconds = 0;
+  recordHistorySample(500000);
+  powerMatch.reset();
+  powerMatch.setActive(true);
+  assert.equal(
+    trainer.sendTrainerCommand(trainer.commands.erg(150), "ERG 150 W", {
+      now: 500000,
+    }),
+    true,
+  );
+  telemetry.fullRideLog = [];
+
+  const sentSeries = [];
+  for (let s = 0; s <= 110; s++) {
+    ride.seconds = s;
+    const now = 501000 + s * 1000;
+    Date.now = () => now;
+    generateDemoData(now);
+    recordHistorySample(now);
+    sentSeries.push(trainer.writeHistory.sentTarget);
+  }
+
+  // Zero real BLE writes in demo mode
+  assert.equal(bluetoothWrites.length, 0);
+
+  // During initial transition + learning (t = 0..40), sentTarget stays 150 W
+  assert.equal(sentSeries[0], 150);
+  assert.equal(sentSeries[25], 150);
+
+  // Smooth monotonic convergence from 150 -> 149 -> 148 -> 147 (no jumps > 1 W, no overshoot)
+  for (let i = 1; i < sentSeries.length; i++) {
+    const step = sentSeries[i] - sentSeries[i - 1];
+    assert.ok(
+      Math.abs(step) <= 1,
+      `expected smooth <= 1 W step at t=${i}, got ${sentSeries[i - 1]} -> ${sentSeries[i]}`,
+    );
+    assert.ok(
+      sentSeries[i] >= 147 && sentSeries[i] <= 150,
+      `sentTarget out of [147, 150] at t=${i}: ${sentSeries[i]}`,
+    );
+  }
+
+  // Settled steady-state from t = 60..110: sentTarget = 147 W, pedals = 150 W, rawTarget = 150 W, no oscillation
+  const rows = telemetry.fullRideLog;
+  for (let s = 60; s <= 110; s++) {
+    assert.equal(rows[s].target, 150);
+    assert.equal(rows[s].matchRawTarget, 150);
+    assert.equal(rows[s].matchSentTarget, 147);
+    assert.equal(rows[s].matchAppliedOffset, -3);
+    assert.equal(rows[s].pedals, 150);
+    assert.equal(rows[s].trainer, 147);
+    assert.equal(rows[s].matchState, "tracking");
+  }
+  assert.equal(trainer.writeHistory.rawTarget, 150);
+  assert.equal(trainer.writeHistory.sentTarget, 147);
+  assert.equal(trainer.writeHistory.appliedOffset, -3);
+  // Profile learns command=147 (pedal≈150, offset≈-3) without double-counting
+  const p147 = powerMatch.profile.get(147);
+  assert.ok(p147 && p147.count >= 2);
+  assert.ok(Math.abs(p147.offset - -3) < 0.25);
+  assert.equal(Math.round(rows[110].matchOffset), -3);
 });

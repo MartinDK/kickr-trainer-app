@@ -2,6 +2,12 @@ import { $, devices, telemetry } from "../state.js";
 import { powerMatch, settings } from "../powerMatch.js";
 
 const watts = (value) => (value == null ? "—" : value + " W");
+const signedWatts = (value) => {
+  if (value == null || !Number.isFinite(value)) return "—";
+  const rounded = Math.round(value);
+  const normalized = Object.is(rounded, -0) ? 0 : rounded;
+  return (normalized > 0 ? "+" : "") + normalized + " W";
+};
 function element(tag, text) {
   const el = document.createElement(tag);
   el.textContent = text;
@@ -18,15 +24,28 @@ export function renderPowerMatch() {
   const sample = telemetry.fullRideLog.at(-1);
   const row = sample?.matchEnabled && !disconnected ? sample : {};
   const rawState = disconnected ? "suspended" : row.matchState ?? "waiting";
+  const modeLabel = powerMatch.active ? "Active" : "Passive";
+  const rawTarget = row.matchRawTarget ?? row.target;
+  const sentTarget = row.matchSentTarget ?? row.ergCommand;
+  const activeGate = !powerMatch.active
+    ? "passive"
+    : disconnected
+      ? "disconnected"
+      : row.matchActiveReason ?? powerMatch.activeReason ?? "active";
   const readings = {
+    Mode: isDemo ? "demo · " + modeLabel : modeLabel,
     State: isDemo ? "demo · " + rawState : rawState,
-    Target: watts(row.target),
-    "Actual ERG": watts(row.ergCommand),
+    "Raw target": watts(rawTarget),
+    "Sent ERG": watts(sentTarget),
     Trainer: watts(row.trainer),
     Pedals: watts(row.pedals),
-    Estimate: watts(row.matchOffset?.toFixed(1)),
+    "Passive est.": watts(row.matchOffset?.toFixed(1)),
+    "Applied offset": powerMatch.active
+      ? signedWatts(row.matchAppliedOffset)
+      : "0 W (passive)",
     "Proposed ERG": watts(row.matchCommand),
     Confidence: row.matchConfidence ?? "—",
+    "Active gate": activeGate,
     Reason: disconnected ? "disconnected" : row.matchReason ?? "—",
   };
   $("matchReadings").replaceChildren(

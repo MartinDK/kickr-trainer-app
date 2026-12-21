@@ -1196,12 +1196,18 @@
           <section class="bluetooth-profile" aria-labelledby="powerMatchTitle">
             <div class="bluetooth-profile-header">
               <h3 class="bluetooth-profile-title" id="powerMatchTitle">PowerMatch</h3>
-              <label class="terminal-toggle-label">
-                <input type="checkbox" id="powerMatchToggle" class="terminal-toggle-input" autocomplete="off" />
-                Enable PowerMatch diagnostics
-              </label>
+              <div class="terminal-controls">
+                <label class="terminal-toggle-label">
+                  <input type="checkbox" id="powerMatchToggle" class="terminal-toggle-input" autocomplete="off" />
+                  Diagnostics (passive)
+                </label>
+                <label class="terminal-toggle-label">
+                  <input type="checkbox" id="powerMatchActiveToggle" class="terminal-toggle-input" autocomplete="off" disabled />
+                  Active ERG compensation
+                </label>
+              </div>
             </div>
-            <p class="card-subtitle">Passive diagnostics only. Proposed commands never change trainer resistance.</p>
+            <p id="powerMatchSubtitle" class="card-subtitle">Passive diagnostics only. Proposed commands never change trainer resistance.</p>
             <div id="matchDetails" hidden>
               <dl id="matchReadings"></dl>
               <div class="match-profile">

@@ -15,6 +15,7 @@ import {
   workout,
 } from "./state.js";
 import { countPacket, log } from "./ui/ui.js";
+import { getActiveErgOffset, powerMatch } from "./powerMatch.js";
 
 const u16 = (value) => [value & 0xff, (value >> 8) & 0xff];
 
@@ -42,7 +43,18 @@ let writeChain = Promise.resolve();
 // Observe the existing queue without adding writes or changing its promises.
 // A detached connection's pending callbacks only update its discarded record.
 function emptyHistory() {
-  return { command: null, pending: 0, fault: null, revision: 0, rejected: 0 };
+  return {
+    command: null,
+    rawTarget: null,
+    sentTarget: null,
+    appliedOffset: 0,
+    activeReason: null,
+    activeAdjust: false,
+    pending: 0,
+    fault: null,
+    revision: 0,
+    rejected: 0,
+  };
 }
 export let writeHistory = emptyHistory();
 
@@ -81,7 +93,7 @@ export function setSendStatus(text, tone) {
   showControlStatus(text, tone);
 }
 
-export function sendTrainerCommand(bytes, summary) {
+export function sendTrainerCommand(bytes, summary, options = {}) {
   const trainer = devices.trainer;
   if (trainer.state !== "connected") {
     setSendStatus(
@@ -97,37 +109,78 @@ export function sendTrainerCommand(bytes, summary) {
     );
     return false;
   }
+  const isErg = bytes[0] === 0x42;
+  const rawTarget = isErg ? bytes[1] | (bytes[2] << 8) : null;
+  let comp = null;
+  if (isErg) {
+    if (!options.skipCompensation && powerMatch.enabled && powerMatch.active) {
+      comp =
+        options.compensation ??
+        getActiveErgOffset(rawTarget, options.now ?? Date.now());
+    } else {
+      comp = {
+        rawTarget,
+        appliedOffset: 0,
+        sentTarget: rawTarget,
+        clamped: false,
+        reason: powerMatch.enabled ? "passive" : "off",
+      };
+    }
+  }
+  const txBytes =
+    isErg && comp.sentTarget !== rawTarget
+      ? commands.erg(comp.sentTarget)
+      : bytes;
+  const command = isErg ? comp.sentTarget : null;
+  const txSummary =
+    isErg && comp.appliedOffset !== 0
+      ? summary +
+        " (sent " +
+        comp.sentTarget +
+        " W, " +
+        (comp.appliedOffset > 0 ? "+" : "") +
+        comp.appliedOffset +
+        " W)"
+      : summary;
   countPacket();
   log(
     "TX " +
-      summary +
+      txSummary +
       " [" +
-      bytes.map((b) => b.toString(16).padStart(2, "0")).join(" ") +
+      txBytes.map((b) => b.toString(16).padStart(2, "0")).join(" ") +
       "]",
     "data",
   );
   if (trainer.demo) {
-    const command = bytes[0] === 0x42 ? bytes[1] | (bytes[2] << 8) : null;
     if (command !== writeHistory.command || writeHistory.fault)
       writeHistory.revision++;
     writeHistory.command = command;
+    writeHistory.rawTarget = rawTarget;
+    writeHistory.sentTarget = command;
+    writeHistory.appliedOffset = isErg ? comp.appliedOffset : 0;
+    writeHistory.activeReason = isErg ? comp.reason : null;
+    writeHistory.activeAdjust = Boolean(options.activeAdjust);
     writeHistory.fault = null;
-    setSendStatus("Demo trainer: " + summary, "ok");
+    setSendStatus("Demo trainer: " + txSummary, "ok");
     return true;
   }
   const history = writeHistory;
   const rejected = history.rejected;
-  const command = bytes[0] === 0x42 ? bytes[1] | (bytes[2] << 8) : null;
   history.pending++;
-  writeControlBytes(bytes).then(
+  writeControlBytes(txBytes).then(
     () => {
       history.pending--;
       if (history.rejected === rejected) {
         if (command !== history.command || history.fault) history.revision++;
         history.command = command;
+        history.rawTarget = rawTarget;
+        history.sentTarget = command;
+        history.appliedOffset = isErg ? comp.appliedOffset : 0;
+        history.activeReason = isErg ? comp.reason : null;
+        history.activeAdjust = Boolean(options.activeAdjust);
         history.fault = null;
       }
-      setSendStatus("On trainer: " + summary, "ok");
+      setSendStatus("On trainer: " + txSummary, "ok");
     },
     (err) => {
       history.pending--;
@@ -135,7 +188,7 @@ export function sendTrainerCommand(bytes, summary) {
       history.revision++;
       log("Write failed: " + err.message, "error");
       setSendStatus(
-        "The trainer did not accept " + summary + ". See the Bluetooth log.",
+        "The trainer did not accept " + txSummary + ". See the Bluetooth log.",
         "warn",
       );
     },
