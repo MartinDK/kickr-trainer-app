@@ -37,7 +37,7 @@ import {
   intervalPosition,
   workoutValueAt,
 } from "./workout/workout.js";
-import { currentDfaAlpha1, renderHrv } from "./hrv.js";
+import { currentDfaSample, renderHrv } from "./hrv.js";
 import { drawPowerChart } from "./charts.js";
 import { renderPowerMetrics, updatePowerMetrics } from "./metrics.js";
 
@@ -581,10 +581,9 @@ export function recordHistorySample(now, elapsedSeconds = 1) {
   // Update NP, TSS, and W' Balance
   updatePowerMetrics(primaryPower, elapsedSeconds);
 
-  const dfaRaw = currentDfaAlpha1(now);
-  const dfaA1 = Number.isFinite(dfaRaw) ? dfaRaw : null;
+  const dfa = currentDfaSample(now);
 
-  telemetry.history.push({ trainer, pedals, target, hr, dfaA1 });
+  telemetry.history.push({ trainer, pedals, target, hr, dfaA1: dfa.dfaA1 });
 
   if (telemetry.history.length > HISTORY_SECONDS) telemetry.history.shift();
 
@@ -596,8 +595,9 @@ export function recordHistorySample(now, elapsedSeconds = 1) {
   const pos = wInfo ? intervalPosition() : null;
   const inInterval = pos !== null && pos.index > 0;
 
-  // Record full-ride sample for CSV & Intervals.icu TCX export
+  // Use the wall clock even when test mode accelerates Date.now().
   telemetry.fullRideLog.push({
+    timestampUtc: new Date().toISOString(),
     elapsedSeconds: Math.round(ride.seconds),
     formattedTime: formatTime(ride.seconds),
     pedals,
@@ -611,7 +611,7 @@ export function recordHistorySample(now, elapsedSeconds = 1) {
     wPrimeBal: telemetry.wPrimeBalance,
     hr,
     cadence: cadenceObj ? cadenceObj.rpm : null,
-    dfaA1,
+    ...dfa,
     segment: inInterval ? pos.index : null,
     segElapsed: inInterval
       ? Math.round(workout.elapsed - wInfo.segmentStart)
@@ -623,7 +623,7 @@ export function recordHistorySample(now, elapsedSeconds = 1) {
   if (Math.round(ride.seconds) % 5 === 0) {
     renderDriftTable(); // live drift, every 5 s
     const inWarmup = pos !== null && pos.index === 1;
-    if (!inWarmup) pushDfaSample(now, currentDfaAlpha1(now));
+    if (!inWarmup) pushDfaSample(now, dfa.dfaA1);
     updateDfaVerdict(
       dfaVerdict(now, workout.playing ? workout.goal : "", inWarmup),
     );

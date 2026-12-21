@@ -2,6 +2,50 @@
 
 #### version 3.7
 
+## Ride CSV export
+
+Select **Save CSV** in the End ride dialog. Each row corresponds to one recorded
+sample, in recording order. Timing can vary between samples. The UTF-8 file
+uses commas and CRLF line endings. Empty cells indicate unavailable or
+inapplicable values. Zero and `false` are explicit values. Export preserves the
+precision stored in the ride log.
+
+| Column in file order | Meaning and units |
+| --- | --- |
+| `elapsed_seconds` | Ride clock, rounded to seconds |
+| `formatted_time` | Same elapsed time as MM:SS or H:MM:SS |
+| `timestamp_utc` | Computer wall clock when the sample was recorded, ISO 8601 UTC with milliseconds. Test speed only accelerates the ride clock |
+| `pedal_power_w` | Pedal power, W, rounded three-second mean |
+| `trainer_power_w` | Trainer power, W, rounded three-second mean |
+| `target_power_w` | ERG target, W. Blank in other modes |
+| `cadence_rpm` | Recorded crank cadence, revolutions per minute, pedals preferred |
+| `heart_rate_bpm` | Recent heart rate, beats per minute |
+| `dfa_a1` | Dimensionless DFA alpha 1 for the selected RR window. Blank during initialisation or when no finite result is available |
+| `normalized_power_w` | Normalized power, W, rounded in the log. Blank until 30 power samples are available |
+| `tss` | Cumulative Training Stress Score, points |
+| `w_prime_bal_j` | Remaining W′ balance, joules |
+| `segment` | One-based workout interval number |
+| `segment_elapsed_s` | Rounded seconds since interval start |
+| `segment_remaining_s` | Rounded seconds until interval end |
+| `dfa_window_s` | Configured RR analysis window at sample time, seconds |
+| `rr_count` | Accepted RR intervals in that window, including during initialisation |
+| `rr_artifact_pct` | Reserved for RR artefact percentage. Blank because only rejection counts are available |
+| `dfa_valid` | `true` when the existing calculation returned a finite value, otherwise `false`. This flag makes no independent assessment of signal quality |
+| `temperature_c` | Reserved for temperature in °C. Blank because no temperature reading is collected |
+
+Power readings for each source are averaged over packets received in the
+preceding three seconds, including the current sample. Adjacent rows can share
+packets. Power metrics use the rounded pedal mean when available and fall back
+to the trainer mean. All three segment fields are blank during free riding
+and pauses. The fallback filename uses the local ride start date, or the local
+date of the first sample if the start time is missing.
+
+Run the CSV regression tests with Node.js 20.11 or later.
+
+```sh
+node --experimental-default-type=module --test tests/rideCsv.test.mjs
+```
+
 ## TODO :
 
 1. Interval drift table name isn't changing when running a test. e.g Interval drift - should change to FTP Ramp Test

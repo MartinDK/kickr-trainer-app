@@ -1,4 +1,5 @@
 // workout.js — .mrc/.erg file parsing, playback engine, audio cues, and CSV export
+import { localRideDate, serializeRideCsv } from "./rideCsv.js";
 import { showAetResult } from "./aetResult.js";
 import { resetDfaZone } from "../dfaZone.js";
 import { renderDriftTable } from "../drift.js";
@@ -422,24 +423,8 @@ export function saveWorkoutCsv() {
     );
     return;
   }
-  const header =
-    "elapsed_seconds,formatted_time,pedal_power_w,trainer_power_w,target_power_w,normalized_power_w,tss,w_prime_bal_j,heart_rate_bpm,dfa_a1";
-  const rows = telemetry.fullRideLog.map((row) =>
-    [
-      row.elapsedSeconds,
-      row.pedals ?? "",
-      row.trainer ?? "",
-      row.target ?? "",
-      row.cadence ?? "",
-      row.hr ?? "",
-      row.np ?? "",
-      row.tss !== null ? row.tss.toFixed(1) : "",
-      row.wPrimeBal !== null ? Math.round(row.wPrimeBal) : "",
-      row.dfaA1 !== null ? row.dfaA1.toFixed(2) : "",
-    ].join(","),
-  );
-  const blob = new Blob([header + "\n" + rows.join("\n") + "\n"], {
-    type: "text/csv",
+  const blob = new Blob([serializeRideCsv(telemetry.fullRideLog)], {
+    type: "text/csv;charset=utf-8",
   });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
@@ -447,7 +432,8 @@ export function saveWorkoutCsv() {
     (inDemo() ? "demo_" : "") +
     (workout.name
       ? workout.name.replace(/\.[^.]+$/, "") + "_ride"
-      : "training_hub_ride_" + new Date().toISOString().slice(0, 10));
+      : "training_hub_ride_" +
+          localRideDate(ride.startedAt ?? telemetry.fullRideLog[0].timestampUtc));
   link.href = url;
   link.download = baseName + ".csv";
   document.body.appendChild(link);
