@@ -262,7 +262,10 @@ globalThis.document = {
   addEventListener() {},
 };
 const { devices, workout, telemetry, ride } = await import("../src/state.js");
-const { applyWorkoutTarget } = await import("../src/workout/workout.js");
+const { applyWorkoutTarget, pauseWorkout, playWorkout, stopWorkout } =
+  await import("../src/workout/workout.js");
+const { renderPowerCorr, setPowerMatchState, syncPowerMatchControls } =
+  await import("../src/ui/powerMatch.js");
 const { generateDemoData, recordHistorySample } = await import(
   "../src/bluetooth.js"
 );
@@ -1576,4 +1579,165 @@ test("pending write counter: a user write queued behind a slew write clears pend
   await flush();
   assert.equal(trainer.writeHistory.pending, 0);
   assert.equal(trainer.writeHistory.pendingSince, null);
+});
+
+test("workout start auto-enables PowerMatch and active ERG, while pause/resume respects manual toggle-off", (t) => {
+  const prevGet = document.getElementById;
+  const prevCreate = document.createElement;
+  const makeNode = (tag) => ({
+    tag,
+    textContent: "",
+    className: "",
+    children: [],
+    append(...nodes) {
+      this.children.push(...nodes);
+    },
+    replaceChildren(...nodes) {
+      this.children = [...nodes];
+    },
+  });
+  const el = {
+    powerMatchToggle: { checked: false },
+    powerMatchActiveToggle: { checked: false, disabled: true },
+    powerMatchSubtitle: { textContent: "" },
+    powerCorrDisplay: { textContent: "" },
+    powerCorrSub: { textContent: "" },
+    matchDetails: { hidden: true },
+    diagnosticsPanel: { open: true },
+    matchReadings: makeNode("dl"),
+    matchRows: makeNode("tbody"),
+    workoutPlayBtn: { textContent: "Play Workout" },
+    "btn-end-ride": { disabled: true },
+    btnNextInterval: { textContent: "", disabled: false },
+    audioCuesToggle: { checked: false },
+    powerChart: null,
+    terminalLog: null,
+  };
+  document.getElementById = (id) =>
+    id in el
+      ? el[id]
+      : {
+          dataset: {},
+          style: {},
+          classList: { toggle() {} },
+          setAttribute() {},
+        };
+  document.createElement = makeNode;
+
+  t.after(() => {
+    document.getElementById = prevGet;
+    if (prevCreate) document.createElement = prevCreate;
+    else delete document.createElement;
+    stopWorkout();
+    powerMatch.enable(false);
+    devices.trainer.state = "idle";
+    devices.pedals.state = "idle";
+    devices.trainer.demo = false;
+    devices.pedals.demo = false;
+    devices.trainer.control = null;
+    telemetry.fullRideLog = [];
+  });
+
+  powerMatch.reset();
+  powerMatch.enable(false);
+  devices.trainer.state = "idle";
+  devices.pedals.state = "idle";
+  devices.trainer.demo = false;
+  devices.pedals.demo = false;
+  telemetry.fullRideLog = [];
+  Object.assign(workout, {
+    points: [
+      { t: 0, v: 200 },
+      { t: 300, v: 200 },
+    ],
+    unit: "watts",
+    mode: "erg",
+    duration: 300,
+    elapsed: 0,
+    playing: false,
+    segment: -1,
+    lastSent: "",
+    lastCountdownSec: -1,
+  });
+
+  // Initial state before starting a workout: PowerMatch is off.
+  syncPowerMatchControls();
+  renderPowerCorr();
+  assert.equal(powerMatch.enabled, false);
+  assert.equal(powerMatch.active, false);
+  assert.equal(el.powerMatchToggle.checked, false);
+  assert.equal(el.powerMatchActiveToggle.disabled, true);
+  assert.equal(el.powerMatchActiveToggle.checked, false);
+  assert.equal(el.matchDetails.hidden, true);
+  assert.equal(el.powerCorrDisplay.textContent, "--");
+  assert.equal(el.powerCorrSub.textContent, "off");
+
+  const diagReadings = () =>
+    Object.fromEntries(
+      el.matchReadings.children.map((tile) => [
+        tile.children[0].textContent,
+        tile.children[1].textContent,
+      ]),
+    );
+
+  // Fresh start auto-enables both diagnostics and active ERG compensation.
+  playWorkout();
+  assert.equal(powerMatch.enabled, true);
+  assert.equal(powerMatch.active, true);
+  assert.equal(el.powerMatchToggle.checked, true);
+  assert.equal(el.powerMatchActiveToggle.disabled, false);
+  assert.equal(el.powerMatchActiveToggle.checked, true);
+  assert.match(el.powerMatchSubtitle.textContent, /Active ERG compensation enabled/);
+  assert.equal(el.matchDetails.hidden, false);
+  assert.equal(diagReadings().Mode, "Active");
+  assert.equal(el.powerCorrSub.textContent, "active · learning");
+
+  // Manual active-only toggle-off mid-workout stays off across pause/resume
+  // (even if paused at elapsed === 0 before the first tick).
+  setPowerMatchState({ active: false });
+  assert.equal(powerMatch.enabled, true);
+  assert.equal(powerMatch.active, false);
+  assert.equal(el.powerMatchToggle.checked, true);
+  assert.equal(el.powerMatchActiveToggle.disabled, false);
+  assert.equal(el.powerMatchActiveToggle.checked, false);
+  assert.equal(diagReadings().Mode, "Passive");
+  assert.equal(el.powerCorrSub.textContent, "passive · learning");
+
+  pauseWorkout();
+  playWorkout();
+  assert.equal(powerMatch.enabled, true);
+  assert.equal(powerMatch.active, false);
+  assert.equal(el.powerMatchActiveToggle.checked, false);
+
+  // Manual full toggle-off mid-workout stays off across pause/resume.
+  workout.elapsed = 45;
+  setPowerMatchState({ enabled: false });
+  assert.equal(powerMatch.enabled, false);
+  assert.equal(powerMatch.active, false);
+  assert.equal(el.powerMatchToggle.checked, false);
+  assert.equal(el.powerMatchActiveToggle.disabled, true);
+  assert.equal(el.powerMatchActiveToggle.checked, false);
+  assert.equal(el.matchDetails.hidden, true);
+  assert.equal(el.powerCorrSub.textContent, "off");
+
+  pauseWorkout();
+  playWorkout();
+  assert.equal(powerMatch.enabled, false);
+  assert.equal(powerMatch.active, false);
+  assert.equal(el.powerMatchToggle.checked, false);
+  assert.equal(el.powerMatchActiveToggle.disabled, true);
+  assert.equal(el.powerMatchActiveToggle.checked, false);
+  assert.equal(el.matchDetails.hidden, true);
+  assert.equal(el.powerCorrSub.textContent, "off");
+
+  // Stopping/resetting and starting fresh re-enables PowerMatch and active ERG.
+  stopWorkout();
+  playWorkout();
+  assert.equal(powerMatch.enabled, true);
+  assert.equal(powerMatch.active, true);
+  assert.equal(el.powerMatchToggle.checked, true);
+  assert.equal(el.powerMatchActiveToggle.disabled, false);
+  assert.equal(el.powerMatchActiveToggle.checked, true);
+  assert.equal(el.matchDetails.hidden, false);
+  assert.equal(diagReadings().Mode, "Active");
 });

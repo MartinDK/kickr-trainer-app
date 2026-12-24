@@ -27,6 +27,7 @@ import {
   playWorkoutCompleteChime,
 } from "../audio.js";
 import { drawPowerChart } from "../charts.js";
+import { setPowerMatchState } from "../ui/powerMatch.js";
 
 const DEFAULT_MESSAGE_SECONDS = 10; // used when a line has no duration
 
@@ -189,7 +190,10 @@ export function setWorkoutMode(mode, silent) {
 
 export function playWorkout() {
   if (!workout.points.length) return;
+  const isFreshStart =
+    workout.segment === -1 || workout.elapsed >= workout.duration;
   if (workout.elapsed >= workout.duration) workout.elapsed = 0;
+  if (isFreshStart) setPowerMatchState({ enabled: true, active: true });
   clearTimeout(control.sendTimer);
   workout.playing = true;
   workout.lastSent = "";

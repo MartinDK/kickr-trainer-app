@@ -23,7 +23,12 @@
 // IMPORTS
 // ============================================================
 import { powerMatch } from "./powerMatch.js";
-import { renderPowerMatch } from "./ui/powerMatch.js";
+import {
+  renderPowerCorr,
+  renderPowerMatch,
+  setPowerMatchState,
+  syncPowerMatchControls,
+} from "./ui/powerMatch.js";
 import { isAetTest, showAetResult } from "./workout/aetResult.js";
 import {
   $,
@@ -60,7 +65,6 @@ import {
   targetSummary,
   togglePresetEditing,
   sendTrainerCommand,
-  writeHistory,
 } from "./trainer.js";
 import {
   advanceWorkout,
@@ -125,79 +129,6 @@ function setHrvWindow(seconds) {
  * upload and CSV), RR/HRV state, and NP/TSS/W'bal. Does not touch the
  * workout or the trainer target.
  */
-function renderPowerCorr() {
-  const valueEl = $("powerCorrDisplay");
-  const subEl = $("powerCorrSub");
-  if (!valueEl || !subEl) return;
-
-  if (!powerMatch.enabled) {
-    valueEl.textContent = "--";
-    subEl.textContent = "off";
-    return;
-  }
-
-  const isDemo = Boolean(devices.trainer.demo || devices.pedals.demo);
-  const tagDemo = (label) =>
-    isDemo ? (label ? "demo · " + label : "demo") : label || "\u00a0";
-  const formatSigned = (value) => {
-    const rounded = Math.round(value);
-    const normalized = Object.is(rounded, -0) ? 0 : rounded;
-    return normalized > 0 ? "+" + normalized : String(normalized);
-  };
-
-  const sample = telemetry.fullRideLog.at(-1);
-  if (powerMatch.active) {
-    if (!sample?.matchEnabled) {
-      valueEl.textContent = "--";
-      subEl.textContent = tagDemo("active · learning");
-      return;
-    }
-    const applied = sample.matchAppliedOffset ?? 0;
-    valueEl.textContent = Number.isFinite(applied) ? formatSigned(applied) : "0";
-    const gate = sample.matchActiveReason;
-    const sent = sample.matchSentTarget;
-    if (gate === "active") {
-      subEl.textContent = tagDemo(
-        sent != null ? "active · " + sent + " W" : "active",
-      );
-    } else if (gate === "clamped") {
-      subEl.textContent = tagDemo(
-        sent != null ? "active · " + sent + " W · clamped" : "active · clamped",
-      );
-    } else {
-      subEl.textContent = tagDemo("active · " + (gate || "gated"));
-    }
-    return;
-  }
-
-  if (!sample?.matchEnabled) {
-    valueEl.textContent = "--";
-    subEl.textContent = tagDemo("passive · learning");
-    return;
-  }
-
-  const offset = sample.matchOffset;
-  if (offset == null || !Number.isFinite(offset)) {
-    valueEl.textContent = "--";
-    subEl.textContent = tagDemo(
-      sample.matchState === "learning" ? "passive · learning" : "passive",
-    );
-    return;
-  }
-
-  valueEl.textContent = formatSigned(offset);
-
-  if (sample.matchSaturated) {
-    subEl.textContent = tagDemo("passive · sat");
-  } else if (sample.matchConfidence === "low") {
-    subEl.textContent = tagDemo("passive · low conf");
-  } else if (sample.matchState === "learning") {
-    subEl.textContent = tagDemo("passive · learning");
-  } else {
-    subEl.textContent = tagDemo("passive");
-  }
-}
-
 function resetRideData() {
   ride.seconds = 0;
   ride.intervalSeconds = 0;
@@ -629,55 +560,15 @@ $("btn-clear-console").addEventListener("click", () => {
   $("terminalLog").replaceChildren();
   log("Console cleared.");
 });
-function restoreRawErgTarget() {
-  if (
-    devices.trainer.state === "connected" &&
-    ride.target.kind === "erg" &&
-    writeHistory.command != null &&
-    writeHistory.command !== Math.round(ride.target.value)
-  ) {
-    sendTrainerCommand(commands.erg(ride.target.value), targetSummary(), {
-      skipCompensation: true,
-    });
-  }
-}
-
-function syncPowerMatchControls() {
-  const activeToggle = $("powerMatchActiveToggle");
-  if (activeToggle) {
-    activeToggle.disabled = !powerMatch.enabled;
-    activeToggle.checked = powerMatch.active;
-  }
-  const subtitle = $("powerMatchSubtitle");
-  if (subtitle) {
-    subtitle.textContent = powerMatch.active
-      ? "Active ERG compensation enabled. Trainer 0x42 ERG commands are adjusted within safety limits."
-      : "Passive diagnostics only. Enable Active ERG compensation to adjust trainer ERG commands.";
-  }
-}
-
-$("powerMatchToggle").checked = false;
-if ($("powerMatchActiveToggle")) {
-  $("powerMatchActiveToggle").checked = false;
-  $("powerMatchActiveToggle").disabled = true;
-}
 syncPowerMatchControls();
 
 $("powerMatchToggle").addEventListener("change", (event) => {
-  powerMatch.enable(event.target.checked);
-  if (!powerMatch.enabled) restoreRawErgTarget();
-  syncPowerMatchControls();
-  renderPowerMatch();
-  renderPowerCorr();
+  setPowerMatchState({ enabled: event.target.checked });
 });
 
 if ($("powerMatchActiveToggle")) {
   $("powerMatchActiveToggle").addEventListener("change", (event) => {
-    powerMatch.setActive(event.target.checked && powerMatch.enabled);
-    if (!powerMatch.active) restoreRawErgTarget();
-    syncPowerMatchControls();
-    renderPowerMatch();
-    renderPowerCorr();
+    setPowerMatchState({ active: event.target.checked });
   });
 }
 
