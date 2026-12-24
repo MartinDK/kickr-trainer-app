@@ -42,6 +42,17 @@ const p = settings;
 const bound = (x, limit) => Math.max(-limit, Math.min(limit, x));
 const positive = (x) => Number.isFinite(x) && x > 0;
 const supported = (point) => point.count >= p.support;
+const TRANSIENT_HOLD_REASONS = new Set([
+  "write pending",
+  "pedal excursion",
+  "pedal jump",
+  "unstable window",
+  "cadence drop",
+  "power outlier",
+  "transition",
+  "learning",
+  "stale",
+]);
 
 // Integrate by time, not packet count. Clip the first span at the window edge.
 function summarize(samples) {
@@ -86,6 +97,7 @@ export class PowerMatch {
   resetActive() {
     this.activeApplied = 0;
     this.activeLastAt = null;
+    this.activeTarget = null;
     this.activeReason = this.active
       ? "learning"
       : this.enabled
@@ -161,9 +173,12 @@ export class PowerMatch {
     if (!points.length)
       return { offset: null, confidence: "none", local: false };
     // Invert only rising segments of the command -> pedal polyline.
-    // Multiple crossings or a reversal make a unique inverse unreliable.
+    // Multiple crossings or a large reversal make a unique inverse unreliable,
+    // while minor ±1–2 W noise reversals between adjacent commands fall back locally.
     const outputs = points.map((q) => q.command - q.offset);
     const crossings = [];
+    const noiseTol = Math.max(p.deadbandW, target * p.deadband);
+    let minorReversalOffset = null;
     for (let i = 0; i < points.length; i++) {
       const x = outputs[i],
         y = outputs[i + 1];
@@ -174,11 +189,30 @@ export class PowerMatch {
             ((target - x) / (y - x)) *
               (points[i + 1].command - points[i].command),
         );
-      if (y <= target && target <= x) return result(0, "low", false);
+      if (y <= target && target <= x) {
+        const closeCommands =
+          points[i + 1].command - points[i].command <=
+          activeSettings.maxSlewPerWrite;
+        if (closeCommands && x - y <= noiseTol) {
+          minorReversalOffset = (points[i].offset + points[i + 1].offset) / 2;
+        } else {
+          return result(0, "low", false);
+        }
+      }
     }
     if (crossings.length === 1)
       return result(crossings[0] - target, "high", true);
-    if (crossings.length) return result(0, "low", false);
+    if (crossings.length) {
+      const minC = Math.min(...crossings);
+      const maxC = Math.max(...crossings);
+      if (maxC - minC <= activeSettings.maxSlewPerWrite) {
+        const avgC = crossings.reduce((a, b) => a + b, 0) / crossings.length;
+        return result(avgC - target, "low", true);
+      }
+      return result(0, "low", false);
+    }
+    if (minorReversalOffset != null)
+      return result(minorReversalOffset, "low", true);
 
     // Outside measured output support, fade the nearest offset to zero.
     const nearest = points.reduce((a, b) =>
@@ -196,7 +230,11 @@ export class PowerMatch {
       0,
       1 - distance / (nearest.command * p.extrapolation),
     );
-    return result(nearest.offset * fade, "low", distance === 0 && fade === 1);
+    return result(
+      nearest.offset * fade,
+      "low",
+      distance <= nearest.command * p.smallChange,
+    );
   }
 
   estimate(target) {
@@ -285,6 +323,29 @@ export class PowerMatch {
     const changed = last?.target !== target;
     const problem = this.invalid(s);
     this.previous = s;
+    const isPendingActiveAdjust =
+      this.active &&
+      problem === "write pending" &&
+      Boolean(s.activeAdjust) &&
+      !changed &&
+      !s.ramp &&
+      last != null;
+    if (isPendingActiveAdjust) {
+      const out = {
+        ...(this.lastSample ?? { ...base, state: "learning" }),
+        enabled: this.enabled,
+        state:
+          this.trackingTarget === target
+            ? "tracking"
+            : (this.lastSample?.state ?? "learning"),
+        reason: "write pending",
+        valid: false,
+        learned: false,
+      };
+      this.lastSample = out;
+      this.lastSampleAt = sampleAt;
+      return out;
+    }
     const isActiveStep =
       this.active &&
       Boolean(s.activeAdjust) &&
@@ -409,6 +470,7 @@ export class PowerMatch {
     const failSafe = (reason) => {
       this.activeApplied = 0;
       this.activeLastAt = null;
+      this.activeTarget = null;
       this.activeReason = reason;
       return {
         rawTarget: baseTarget,
@@ -416,6 +478,20 @@ export class PowerMatch {
         sentTarget: baseTarget,
         clamped: false,
         reason,
+      };
+    };
+    const holdActive = (reason) => {
+      if (now != null) this.activeLastAt = now;
+      const sentTarget = clampTarget(rawTarget + this.activeApplied);
+      const appliedOffset = sentTarget - baseTarget;
+      const holdReason = "hold (" + reason + ")";
+      this.activeReason = holdReason;
+      return {
+        rawTarget: baseTarget,
+        appliedOffset,
+        sentTarget,
+        clamped: false,
+        reason: holdReason,
       };
     };
 
@@ -434,10 +510,20 @@ export class PowerMatch {
       return failSafe("stale");
     }
 
+    const canSoftHold =
+      this.activeApplied !== 0 && this.activeTarget === baseTarget;
+
+    if (sample.reason === "write pending" && canSoftHold) {
+      return holdActive("write pending");
+    }
+
     if (sample.state !== "tracking") {
       let reason = sample.reason || sample.state;
       if (reason === "stale data" || reason === "frozen timestamp")
         reason = "stale";
+      if (canSoftHold && TRANSIENT_HOLD_REASONS.has(reason)) {
+        return holdActive(reason);
+      }
       return failSafe(reason);
     }
 
@@ -467,6 +553,7 @@ export class PowerMatch {
     );
     const delta = bound(desired - this.activeApplied, maxStep);
     this.activeApplied = bound(this.activeApplied + delta, cap);
+    this.activeTarget = baseTarget;
     if (now != null) this.activeLastAt = now;
 
     const sentTarget = clampTarget(rawTarget + this.activeApplied);

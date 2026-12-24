@@ -50,6 +50,7 @@ function emptyHistory() {
     appliedOffset: 0,
     activeReason: null,
     activeAdjust: false,
+    pendingActiveAdjust: false,
     pending: 0,
     fault: null,
     revision: 0,
@@ -167,9 +168,11 @@ export function sendTrainerCommand(bytes, summary, options = {}) {
   const history = writeHistory;
   const rejected = history.rejected;
   history.pending++;
+  history.pendingActiveAdjust = Boolean(options.activeAdjust);
   writeControlBytes(txBytes).then(
     () => {
       history.pending--;
+      if (history.pending === 0) history.pendingActiveAdjust = false;
       if (history.rejected === rejected) {
         if (command !== history.command || history.fault) history.revision++;
         history.command = command;
@@ -184,6 +187,7 @@ export function sendTrainerCommand(bytes, summary, options = {}) {
     },
     (err) => {
       history.pending--;
+      if (history.pending === 0) history.pendingActiveAdjust = false;
       history.fault = "write failed";
       history.revision++;
       log("Write failed: " + err.message, "error");

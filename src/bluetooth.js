@@ -671,7 +671,9 @@ function matchSample(now, target, trainer, pedals, cadence, info) {
     revision,
     fault,
     ramp,
-    activeAdjust: writeHistory.activeAdjust,
+    activeAdjust: pending
+      ? writeHistory.pendingActiveAdjust
+      : writeHistory.activeAdjust,
     pedal: pedals,
     trainer,
     cadence,
