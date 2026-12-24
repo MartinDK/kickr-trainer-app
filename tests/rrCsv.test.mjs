@@ -10,7 +10,11 @@ globalThis.document = {
   body: { appendChild() {} },
   createElement: () => ({
     click() {
-      downloads.push({ name: this.download, blob: resolveObjectURL(this.href) });
+      downloads.push({
+        name: this.download,
+        href: this.href,
+        blob: resolveObjectURL(this.href),
+      });
     },
     remove() {},
   }),
@@ -106,13 +110,37 @@ test("reset clears full history and filter state, restarting packet IDs and timi
   assert.equal(telemetry.rrLog[0].elapsedMs, null);
 });
 
-test("paired files share a basename and RR-only retry leaves ride CSV unchanged", async () => {
+test("paired files stagger downloads, defer URL revoke, and RR-only retry leaves ride CSV unchanged", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   telemetry.fullRideLog.push({ elapsedSeconds: 1 });
   recordHeartRate(100, [600.25], start, "demo");
   saveWorkoutCsv();
+  assert.deepEqual(downloads.map((d) => d.name), ["Intervals_ride.csv"]);
+  assert.ok(resolveObjectURL(downloads[0].href));
+
+  t.mock.timers.tick(399);
+  assert.equal(downloads.length, 1);
+
+  t.mock.timers.tick(1);
+  assert.deepEqual(downloads.map((d) => d.name),
+    ["Intervals_ride.csv", "Intervals_ride_rr.csv"]);
+  assert.ok(resolveObjectURL(downloads[0].href));
+  assert.ok(resolveObjectURL(downloads[1].href));
+
+  t.mock.timers.tick(600);
+  assert.equal(resolveObjectURL(downloads[0].href), undefined);
+  assert.ok(resolveObjectURL(downloads[1].href));
+
+  t.mock.timers.tick(400);
+  assert.equal(resolveObjectURL(downloads[1].href), undefined);
+
   saveRrCsv();
   assert.deepEqual(downloads.map((d) => d.name),
     ["Intervals_ride.csv", "Intervals_ride_rr.csv", "Intervals_ride_rr.csv"]);
+  assert.ok(resolveObjectURL(downloads[2].href));
+  t.mock.timers.tick(1000);
+  assert.equal(resolveObjectURL(downloads[2].href), undefined);
+
   assert.equal(await downloads[0].blob.text(), serializeRideCsv(telemetry.fullRideLog));
   const csv = await downloads[1].blob.text();
   assert.match(csv, /,600.25,,false,false,1,0,1,demo/);

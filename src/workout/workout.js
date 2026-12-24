@@ -440,7 +440,7 @@ function downloadCsv(filename, csv) {
   document.body.appendChild(link);
   link.click();
   link.remove();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 // A separate click also works if the browser blocks a second automatic download.
@@ -460,8 +460,12 @@ export function saveWorkoutCsv() {
     );
     return;
   }
-  downloadCsv(rideCsvBaseName() + ".csv", serializeRideCsv(telemetry.fullRideLog));
-  if (telemetry.rrLog.length) saveRrCsv();
+  const baseName = rideCsvBaseName();
+  downloadCsv(baseName + ".csv", serializeRideCsv(telemetry.fullRideLog));
+  if (telemetry.rrLog.length) {
+    const rrCsv = serializeRrCsv(telemetry.rrLog);
+    setTimeout(() => downloadCsv(baseName + "_rr.csv", rrCsv), 400);
+  }
   log(
     "Ride telemetry exported as CSV (" +
       telemetry.fullRideLog.length +
