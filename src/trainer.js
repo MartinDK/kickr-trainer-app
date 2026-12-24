@@ -50,7 +50,11 @@ function emptyHistory() {
     appliedOffset: 0,
     activeReason: null,
     activeAdjust: false,
+    // True only while every queued write is a PowerMatch slew write.
     pendingActiveAdjust: false,
+    pendingActive: 0,
+    // Start of the oldest unsettled write (refreshed as the queue progresses).
+    pendingSince: null,
     pending: 0,
     fault: null,
     revision: 0,
@@ -58,6 +62,32 @@ function emptyHistory() {
   };
 }
 export let writeHistory = emptyHistory();
+
+// A write still unsettled after this long is treated as hung (fault).
+export const WRITE_TIMEOUT_MS = 2500;
+
+export function writeTimedOut(now, history = writeHistory) {
+  return (
+    history.pending > 0 &&
+    history.pendingSince != null &&
+    now - history.pendingSince > WRITE_TIMEOUT_MS
+  );
+}
+
+function startPending(history, active, now) {
+  if (history.pending === 0) history.pendingSince = now;
+  history.pending++;
+  if (active) history.pendingActive++;
+  history.pendingActiveAdjust = history.pendingActive === history.pending;
+}
+
+function settlePending(history, active) {
+  history.pending--;
+  if (active) history.pendingActive--;
+  history.pendingActiveAdjust =
+    history.pendingActive > 0 && history.pendingActive === history.pending;
+  history.pendingSince = history.pending === 0 ? null : Date.now();
+}
 
 export function forgetTrainerWrites() {
   writeHistory = emptyHistory();
@@ -167,12 +197,11 @@ export function sendTrainerCommand(bytes, summary, options = {}) {
   }
   const history = writeHistory;
   const rejected = history.rejected;
-  history.pending++;
-  history.pendingActiveAdjust = Boolean(options.activeAdjust);
+  const activeWrite = Boolean(options.activeAdjust);
+  startPending(history, activeWrite, options.now ?? Date.now());
   writeControlBytes(txBytes).then(
     () => {
-      history.pending--;
-      if (history.pending === 0) history.pendingActiveAdjust = false;
+      settlePending(history, activeWrite);
       if (history.rejected === rejected) {
         if (command !== history.command || history.fault) history.revision++;
         history.command = command;
@@ -186,8 +215,7 @@ export function sendTrainerCommand(bytes, summary, options = {}) {
       setSendStatus("On trainer: " + txSummary, "ok");
     },
     (err) => {
-      history.pending--;
-      if (history.pending === 0) history.pendingActiveAdjust = false;
+      settlePending(history, activeWrite);
       history.fault = "write failed";
       history.revision++;
       log("Write failed: " + err.message, "error");

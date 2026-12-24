@@ -37,6 +37,7 @@ import {
   setSendStatus,
   targetSummary,
   writeControlBytes,
+  writeTimedOut,
 } from "./trainer.js";
 import {
   applyWorkoutTarget,
@@ -644,7 +645,9 @@ function matchSample(now, target, trainer, pedals, cadence, info) {
     info.segment < workout.points.length &&
     workout.points[info.segment - 1].v !== workout.points[info.segment].v;
   let fault = writeHistory.fault;
-  if (pending) fault = "write pending";
+  // A hung write is a hard fault; a normal pending write must not mask one.
+  if (writeTimedOut(now)) fault = "write timeout";
+  else if (pending && !fault) fault = "write pending";
   if (ride.targetSource === "workout" && !workout.playing)
     fault = "workout paused";
   if (

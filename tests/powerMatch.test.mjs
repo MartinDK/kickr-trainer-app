@@ -1045,6 +1045,7 @@ test("async real BLE activeAdjust write pending holds offset without resetting t
   });
 
   let releaseWrite = null;
+  t.after(() => releaseWrite?.()); // never leave the shared write queue blocked
   const writes = [];
   trainer.forgetTrainerWrites();
   powerMatch.reset();
@@ -1205,7 +1206,7 @@ test("transient pedal excursion and unstable window hold activeApplied instead o
   assert.equal(unstableSeen, true);
 });
 
-test("prolonged staleness, write failure, and target change still hard-fail activeApplied to 0 W", () => {
+test("tick gap > maxAge, write failure, and target change still hard-fail activeApplied to 0 W", () => {
   // 1. Write failure hard-fails to 0 W
   const wf = rideFixture(0);
   wf.pm.setActive(true);
@@ -1222,7 +1223,7 @@ test("prolonged staleness, write failure, and target change still hard-fail acti
   assert.equal(failRes.reason, "write failed");
   assert.equal(wf.pm.activeApplied, 0);
 
-  // 2. Prolonged staleness (now - lastSampleAt > maxAge) hard-fails to 0 W
+  // 2. Tick gap (now - lastSampleAt > maxAge) hard-fails to 0 W
   const stale = rideFixture(0);
   stale.pm.setActive(true);
   stale.run(60, 200, 190);
@@ -1289,4 +1290,290 @@ test("1 W adjacent-command noise reversal and small target shift stay compensate
   const farActive = small.pm.getActiveErgOffset(260, small.pm.lastSampleAt);
   assert.equal(farActive.reason, "low conf");
   assert.equal(farActive.appliedOffset, 0);
+});
+
+// Converge a fixture's active offset to +n W at 200 W (offset +10 W learned).
+function convergedActive(n = 10) {
+  const fx = rideFixture(0);
+  fx.pm.setActive(true);
+  fx.run(60, 200, 190);
+  let t = 59000;
+  for (let i = 0; i < n; i++) {
+    t += 1000;
+    fx.pm.lastSampleAt = t;
+    fx.pm.getActiveErgOffset(200, t);
+  }
+  assert.equal(fx.pm.activeApplied, n);
+  return fx;
+}
+
+test("stale or frozen sensor data on a live 1 Hz tick hard-fails to 0 W", () => {
+  // Pedal packet older than maxAge while the tick keeps arriving.
+  const stale = convergedActive();
+  const row = stale.tick(200, 190, { pedalAge: 5000 });
+  assert.equal(row.reason, "stale data");
+  const staleRes = stale.pm.getActiveErgOffset(200, stale.pm.lastSampleAt);
+  assert.equal(staleRes.reason, "stale");
+  assert.equal(staleRes.appliedOffset, 0);
+  assert.equal(staleRes.sentTarget, 200);
+  assert.equal(stale.pm.activeApplied, 0);
+
+  // Pedal timestamp frozen (age grows with the tick) for two ticks.
+  const frozen = convergedActive();
+  let frozenRow;
+  for (const pedalAge of [100, 600, 1100]) {
+    frozenRow = frozen.tick(200, 190, { pedalAge }, 500);
+  }
+  assert.equal(frozenRow.reason, "frozen timestamp");
+  const frozenRes = frozen.pm.getActiveErgOffset(200, frozen.pm.lastSampleAt);
+  assert.equal(frozenRes.reason, "stale");
+  assert.equal(frozenRes.appliedOffset, 0);
+  assert.equal(frozen.pm.activeApplied, 0);
+});
+
+test("soft hold longer than maxHoldMs hard-fails to 0 W", () => {
+  const { pm, tick } = convergedActive();
+  let start = null;
+  let res;
+  for (let i = 0; ; i++) {
+    tick(200, 190, { badPacket: true });
+    start ??= pm.lastSampleAt;
+    res = pm.getActiveErgOffset(200, pm.lastSampleAt);
+    if (pm.lastSampleAt - start > activeSettings.maxHoldMs) break;
+    assert.equal(res.reason, "hold (power outlier)");
+    assert.equal(res.appliedOffset, 10);
+    assert.ok(i < 100);
+  }
+  assert.equal(res.reason, "power outlier");
+  assert.equal(res.appliedOffset, 0);
+  assert.equal(pm.activeApplied, 0);
+  assert.equal(pm.holdSince, null);
+  // Once zeroed, further transients do not resurrect a hold.
+  tick(200, 190, { badPacket: true });
+  assert.equal(pm.getActiveErgOffset(200, pm.lastSampleAt).appliedOffset, 0);
+});
+
+test("activeApplied === 0 during write pending never accumulates offset", () => {
+  const { pm, run, tick } = rideFixture(0);
+  run(60, 200, 190);
+  pm.setActive(true);
+  assert.equal(pm.activeApplied, 0);
+  for (let i = 0; i < 5; i++) {
+    const row = tick(200, 190, { fault: "write pending", activeAdjust: true });
+    assert.equal(row.state, "tracking");
+    assert.equal(row.reason, "write pending");
+    assert.equal(row.offset, null);
+    assert.equal(row.proposed, null);
+    const res = pm.getActiveErgOffset(200, pm.lastSampleAt);
+    assert.equal(res.reason, "write pending");
+    assert.equal(res.appliedOffset, 0);
+    assert.equal(pm.activeApplied, 0);
+  }
+  // Once the write settles, stepping resumes at the normal slew rate.
+  const res = pm.getActiveErgOffset(200, pm.lastSampleAt);
+  assert.equal(res.appliedOffset, 0);
+  tick(200, 190);
+  assert.equal(pm.getActiveErgOffset(200, pm.lastSampleAt).appliedOffset, 1);
+});
+
+test("minor reversal paired with a distant crossing never returns high confidence", () => {
+  const learnTwice = (pm, command, pedal) => {
+    for (const time of [70000, 85000])
+      pm.learn({ command, time }, { pedal, trainer: command, cv: 0 });
+  };
+  // 209 -> 200.5 W, 210 -> 199.8 W (noise reversal), 230 -> 201 W (crossing ~213.3 W,
+  // 3.3 W beyond the reversal; the old code returned it as "high").
+  // (230 keeps its 29 W offset inside the internal 16% bound.)
+  const far = new PowerMatch();
+  learnTwice(far, 209, 200.5);
+  learnTwice(far, 210, 199.8);
+  learnTwice(far, 230, 201);
+  assert.deepEqual(far.estimateDetail(200), {
+    offset: 0,
+    confidence: "low",
+    local: false,
+  });
+
+  // Reversal with an adjacent crossing stays local but only at low confidence.
+  const near = new PowerMatch();
+  learnTwice(near, 208, 199.5);
+  learnTwice(near, 209, 200.5);
+  learnTwice(near, 210, 199.8);
+  const nearDetail = near.estimateDetail(200);
+  assert.equal(nearDetail.confidence, "low");
+  assert.equal(nearDetail.local, true);
+  assert.ok(nearDetail.offset > 8 && nearDetail.offset < 10);
+
+  // Two minor reversals are ambiguous.
+  const twice = new PowerMatch();
+  learnTwice(twice, 208, 200.5);
+  learnTwice(twice, 209, 199.8);
+  learnTwice(twice, 210, 200.6);
+  learnTwice(twice, 211, 199.9);
+  assert.equal(twice.estimateDetail(200).local, false);
+
+  // An exact hit on a reversal endpoint is not also counted as a crossing.
+  const exact = new PowerMatch();
+  learnTwice(exact, 209, 200);
+  learnTwice(exact, 210, 199.5);
+  const exactDetail = exact.estimateDetail(200);
+  assert.equal(exactDetail.confidence, "low");
+  assert.equal(exactDetail.local, true);
+  assert.ok(Math.abs(exactDetail.offset - 9) < 1e-9);
+});
+
+test("local extrapolation band is symmetric around the measured output", () => {
+  // Single point: command 200 -> pedal 192 (offset 8). Half-width = 8 + 5% * 200 = 18 W.
+  const { pm, run } = rideFixture(0);
+  run(60, 200, 192);
+  for (const d of [1, 9, 18]) {
+    assert.equal(pm.estimateDetail(192 + d).local, true, "+" + d);
+    assert.equal(pm.estimateDetail(192 - d).local, true, "-" + d);
+  }
+  for (const d of [19, 30]) {
+    assert.equal(pm.estimateDetail(192 + d).local, false, "+" + d);
+    assert.equal(pm.estimateDetail(192 - d).local, false, "-" + d);
+  }
+});
+
+// Real (non-demo) BLE trainer whose writes stay pending until released.
+async function realActiveRide(t) {
+  const realDateNow = Date.now;
+  const ble = { writes: [], release: null, now: 700000, extra: [] };
+  t.after(() => {
+    // Never leave the module-level write queue blocked for later tests.
+    ble.release?.();
+    ble.extra.forEach((resolve) => resolve());
+    Date.now = realDateNow;
+    powerMatch.enable(false);
+    devices.trainer.demo = false;
+    devices.pedals.demo = false;
+    devices.trainer.state = "idle";
+    devices.pedals.state = "idle";
+    devices.trainer.control = null;
+  });
+  Date.now = () => ble.now;
+  trainer.forgetTrainerWrites();
+  powerMatch.reset();
+  powerMatch.enable(true);
+  powerMatch.setActive(true);
+  Object.assign(devices.trainer, {
+    state: "connected",
+    demo: false,
+    control: {
+      properties: { write: true },
+      writeValueWithResponse(bytes) {
+        ble.writes.push([...bytes]);
+        return new Promise((resolve) => {
+          ble.release = resolve;
+        });
+      },
+    },
+  });
+  Object.assign(devices.pedals, { state: "connected", demo: false });
+  ride.target = { kind: "erg", value: 200 };
+  ride.targetSource = "manual";
+  telemetry.cadence.trainer = null;
+  telemetry.fullRideLog = [];
+  const releaseAll = async () => {
+    while (ble.release) {
+      const done = ble.release;
+      ble.release = null;
+      done();
+      await flush();
+    }
+  };
+  ble.tick = async (seconds, { settle = true } = {}) => {
+    ride.seconds = seconds;
+    ble.now = 700000 + seconds * 1000;
+    const cmd = trainer.writeHistory.command ?? 200;
+    telemetry.power.trainer = [{ t: ble.now, w: cmd }];
+    telemetry.power.pedals = [{ t: ble.now, w: cmd - 10 }];
+    telemetry.cadence.pedals = { rpm: 90, at: ble.now };
+    recordHistorySample(ble.now);
+    await flush();
+    if (settle) await releaseAll();
+    return telemetry.fullRideLog.at(-1);
+  };
+  trainer.sendTrainerCommand(trainer.commands.erg(200), "ERG 200 W", {
+    now: ble.now,
+  });
+  await flush();
+  await releaseAll();
+  // Learn +10 W and let active compensation start stepping.
+  let s = 0;
+  for (; s < 45; s++) await ble.tick(s);
+  // Leave the next activeAdjust write in flight.
+  const before = ble.writes.length;
+  await ble.tick(s, { settle: false });
+  assert.equal(ble.writes.length, before + 1);
+  assert.equal(trainer.writeHistory.pending, 1);
+  assert.equal(trainer.writeHistory.pendingActiveAdjust, true);
+  assert.equal(trainer.writeHistory.pendingSince, ble.now);
+  assert.ok(powerMatch.activeApplied > 0);
+  ble.seconds = s;
+  return ble;
+}
+
+test("hung BLE write hits write timeout and hard-fails to 0 W", async (t) => {
+  const ble = await realActiveRide(t);
+  const applied = powerMatch.activeApplied;
+  const writes = ble.writes.length;
+  // Within the timeout: held.
+  for (const dt of [1, 2]) {
+    const row = await ble.tick(ble.seconds + dt, { settle: false });
+    assert.equal(row.matchFault, "write pending");
+    assert.equal(row.matchActiveReason, "hold (write pending)");
+    assert.equal(powerMatch.activeApplied, applied);
+  }
+  // Past WRITE_TIMEOUT_MS: hard fault, offset zeroed, no further writes queued.
+  assert.ok(3000 > trainer.WRITE_TIMEOUT_MS);
+  const row = await ble.tick(ble.seconds + 3, { settle: false });
+  assert.equal(row.matchFault, "write timeout");
+  assert.equal(row.matchActiveReason, "write timeout");
+  assert.equal(row.matchAppliedOffset, 0);
+  assert.equal(powerMatch.activeApplied, 0);
+  assert.equal(ble.writes.length, writes);
+  // Settling clears the pending bookkeeping.
+  ble.release();
+  await flush();
+  assert.equal(trainer.writeHistory.pending, 0);
+  assert.equal(trainer.writeHistory.pendingActive, 0);
+  assert.equal(trainer.writeHistory.pendingSince, null);
+  assert.equal(trainer.writeHistory.pendingActiveAdjust, false);
+});
+
+test("trainer rejection during a pending write is not masked by write pending", async (t) => {
+  const ble = await realActiveRide(t);
+  trainer.noteRejection();
+  const row = await ble.tick(ble.seconds + 1, { settle: false });
+  assert.equal(row.matchFault, "trainer rejected command");
+  assert.equal(row.matchActiveReason, "trainer rejected command");
+  assert.equal(row.matchAppliedOffset, 0);
+  assert.equal(powerMatch.activeApplied, 0);
+});
+
+test("pending write counter: a user write queued behind a slew write clears pendingActiveAdjust", async (t) => {
+  const ble = await realActiveRide(t);
+  const releases = ble.extra;
+  devices.trainer.control.writeValueWithResponse = () =>
+    new Promise((resolve) => releases.push(resolve));
+  trainer.sendTrainerCommand(trainer.commands.erg(200), "ERG 200 W", {
+    now: ble.now,
+    skipCompensation: true,
+  });
+  assert.equal(trainer.writeHistory.pending, 2);
+  assert.equal(trainer.writeHistory.pendingActive, 1);
+  assert.equal(trainer.writeHistory.pendingActiveAdjust, false);
+  // Slew write settles first (queue order); the user write is still pending.
+  ble.release();
+  await flush();
+  assert.equal(trainer.writeHistory.pending, 1);
+  assert.equal(trainer.writeHistory.pendingActive, 0);
+  assert.equal(trainer.writeHistory.pendingActiveAdjust, false);
+  assert.notEqual(trainer.writeHistory.pendingSince, null);
+  releases.forEach((resolve) => resolve());
+  await flush();
+  assert.equal(trainer.writeHistory.pending, 0);
+  assert.equal(trainer.writeHistory.pendingSince, null);
 });

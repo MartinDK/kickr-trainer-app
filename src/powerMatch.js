@@ -29,6 +29,8 @@ export const settings = Object.freeze({
   maxSpread: 0.15,
   maxDeviation: 0.25,
   maxCv: 0.05,
+  // Command span (W) within which a small output reversal is treated as noise.
+  reversalSpanW: 2,
 });
 export const activeSettings = Object.freeze({
   maxOffsetW: 25,
@@ -37,13 +39,24 @@ export const activeSettings = Object.freeze({
   maxSlewPerWrite: 2,
   minTargetW: 0,
   maxTargetW: 2000,
+  // Longest continuous soft hold. Must exceed smoothing + window (18 s), the
+  // minimum time for a clean recovery from a single transient to resume tracking.
+  maxHoldMs: 20000,
 });
 const p = settings;
 const bound = (x, limit) => Math.max(-limit, Math.min(limit, x));
 const positive = (x) => Number.isFinite(x) && x > 0;
 const supported = (point) => point.count >= p.support;
+// Suspensions that keep the current active offset (same target only) instead of
+// zeroing it. Each describes a short-lived measurement disturbance, not a loss
+// of control or of sensor data:
+//   pedal excursion / pedal jump / power outlier: single noisy packets
+//   unstable window / cadence drop: rider variability inside a steady target
+//   transition / learning: smoothing and window refill after one of the above
+// Holds are bounded by activeSettings.maxHoldMs. Stale or frozen sensor data,
+// faults, write timeouts and target changes always fail safe to 0 W.
+// "write pending" is handled explicitly in getActiveErgOffset().
 const TRANSIENT_HOLD_REASONS = new Set([
-  "write pending",
   "pedal excursion",
   "pedal jump",
   "unstable window",
@@ -51,7 +64,6 @@ const TRANSIENT_HOLD_REASONS = new Set([
   "power outlier",
   "transition",
   "learning",
-  "stale",
 ]);
 
 // Integrate by time, not packet count. Clip the first span at the window edge.
@@ -97,7 +109,9 @@ export class PowerMatch {
   resetActive() {
     this.activeApplied = 0;
     this.activeLastAt = null;
-    this.activeTarget = null;
+    this.heldForTarget = null;
+    this.activeClamped = false;
+    this.holdSince = null;
     this.activeReason = this.active
       ? "learning"
       : this.enabled
@@ -173,46 +187,57 @@ export class PowerMatch {
     if (!points.length)
       return { offset: null, confidence: "none", local: false };
     // Invert only rising segments of the command -> pedal polyline.
-    // Multiple crossings or a large reversal make a unique inverse unreliable,
-    // while minor ±1–2 W noise reversals between adjacent commands fall back locally.
+    // Multiple crossings or a large reversal make a unique inverse unreliable.
+    // One minor (noise-sized) reversal between close commands is tolerated, but
+    // only at low confidence and only if every crossing lies next to it.
     const outputs = points.map((q) => q.command - q.offset);
     const crossings = [];
+    const reversals = [];
     const noiseTol = Math.max(p.deadbandW, target * p.deadband);
-    let minorReversalOffset = null;
+    const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
+    // A falling segment whose closed output range contains the target.
+    const falls = (i) =>
+      i >= 0 &&
+      i + 1 < points.length &&
+      outputs[i + 1] < outputs[i] &&
+      outputs[i + 1] <= target &&
+      target <= outputs[i];
     for (let i = 0; i < points.length; i++) {
       const x = outputs[i],
         y = outputs[i + 1];
-      if (target === x) crossings.push(points[i].command);
+      const span = points[i + 1]?.command - points[i].command;
+      // An exact hit on a falling segment's endpoint is counted by that
+      // reversal, never additionally as a crossing.
+      if (target === x && !falls(i) && !falls(i - 1))
+        crossings.push(points[i].command);
       if (x < target && target < y)
-        crossings.push(
-          points[i].command +
-            ((target - x) / (y - x)) *
-              (points[i + 1].command - points[i].command),
-        );
-      if (y <= target && target <= x) {
-        const closeCommands =
-          points[i + 1].command - points[i].command <=
-          activeSettings.maxSlewPerWrite;
-        if (closeCommands && x - y <= noiseTol) {
-          minorReversalOffset = (points[i].offset + points[i + 1].offset) / 2;
-        } else {
+        crossings.push(points[i].command + ((target - x) / (y - x)) * span);
+      if (falls(i)) {
+        if (span > p.reversalSpanW || x - y > noiseTol)
           return result(0, "low", false);
-        }
+        reversals.push({
+          lo: points[i].command,
+          hi: points[i + 1].command,
+          crossing: points[i].command + ((x - target) / (x - y)) * span,
+        });
       }
+    }
+    if (reversals.length > 1) return result(0, "low", false);
+    if (reversals.length === 1) {
+      const { lo, hi, crossing } = reversals[0];
+      const near = crossings.every(
+        (c) => Math.max(lo - c, c - hi, 0) <= p.reversalSpanW,
+      );
+      if (!near) return result(0, "low", false);
+      return result(mean([...crossings, crossing]) - target, "low", true);
     }
     if (crossings.length === 1)
       return result(crossings[0] - target, "high", true);
     if (crossings.length) {
-      const minC = Math.min(...crossings);
-      const maxC = Math.max(...crossings);
-      if (maxC - minC <= activeSettings.maxSlewPerWrite) {
-        const avgC = crossings.reduce((a, b) => a + b, 0) / crossings.length;
-        return result(avgC - target, "low", true);
-      }
+      if (Math.max(...crossings) - Math.min(...crossings) <= p.reversalSpanW)
+        return result(mean(crossings) - target, "low", true);
       return result(0, "low", false);
     }
-    if (minorReversalOffset != null)
-      return result(minorReversalOffset, "low", true);
 
     // Outside measured output support, fade the nearest offset to zero.
     const nearest = points.reduce((a, b) =>
@@ -221,6 +246,8 @@ export class PowerMatch {
         ? b
         : a,
     );
+    // Distance from the band [output - |offset|, output + |offset|], which spans
+    // the measured output and the command that produced it. Symmetric in target.
     const distance = Math.max(
       0,
       Math.abs(nearest.command - nearest.offset - target) -
@@ -323,36 +350,32 @@ export class PowerMatch {
     const changed = last?.target !== target;
     const problem = this.invalid(s);
     this.previous = s;
-    const isPendingActiveAdjust =
-      this.active &&
-      problem === "write pending" &&
-      Boolean(s.activeAdjust) &&
-      !changed &&
-      !s.ramp &&
-      last != null;
-    if (isPendingActiveAdjust) {
+    const ownActiveWrite = this.isOwnActiveWrite(s, last, changed);
+    if (ownActiveWrite && problem === "write pending") {
+      // No-op tick while our own slew write is in flight: keep tracking state,
+      // but do not republish the previous tick's estimate as if it were fresh.
       const out = {
-        ...(this.lastSample ?? { ...base, state: "learning" }),
-        enabled: this.enabled,
+        ...base,
         state:
           this.trackingTarget === target
             ? "tracking"
             : (this.lastSample?.state ?? "learning"),
         reason: "write pending",
-        valid: false,
         learned: false,
+        offset: null,
+        confidence: null,
+        proposed: null,
+        estimatedPct: null,
+        proposedPct: null,
       };
       this.lastSample = out;
       this.lastSampleAt = sampleAt;
       return out;
     }
     const isActiveStep =
-      this.active &&
-      Boolean(s.activeAdjust) &&
-      !changed &&
-      !s.ramp &&
+      ownActiveWrite &&
       !problem &&
-      last?.command != null &&
+      last.command != null &&
       Math.abs(command - last.command) <= activeSettings.maxSlewPerWrite;
     if (
       changed ||
@@ -458,6 +481,17 @@ export class PowerMatch {
     return out;
   }
 
+  // A tick following a PowerMatch slew write on the same steady target.
+  isOwnActiveWrite(s, last, changed) {
+    return (
+      this.active &&
+      Boolean(s.activeAdjust) &&
+      !changed &&
+      !s.ramp &&
+      last != null
+    );
+  }
+
   getActiveErgOffset(rawTarget, now = this.lastSampleAt) {
     const clampTarget = (w) =>
       Math.max(
@@ -467,32 +501,32 @@ export class PowerMatch {
     const baseTarget = Number.isFinite(rawTarget)
       ? clampTarget(rawTarget)
       : null;
+    const comp = (appliedOffset, sentTarget, clamped, reason) => {
+      this.activeReason = reason;
+      return { rawTarget: baseTarget, appliedOffset, sentTarget, clamped, reason };
+    };
     const failSafe = (reason) => {
       this.activeApplied = 0;
       this.activeLastAt = null;
-      this.activeTarget = null;
-      this.activeReason = reason;
-      return {
-        rawTarget: baseTarget,
-        appliedOffset: 0,
-        sentTarget: baseTarget,
-        clamped: false,
-        reason,
-      };
+      this.heldForTarget = null;
+      this.activeClamped = false;
+      this.holdSince = null;
+      return comp(0, baseTarget, false, reason);
     };
     const holdActive = (reason) => {
-      if (now != null) this.activeLastAt = now;
+      // An unbounded hold could keep an outdated offset forever.
+      if (now == null) return failSafe(reason);
+      this.holdSince ??= now;
+      if (now - this.holdSince > activeSettings.maxHoldMs)
+        return failSafe(reason);
+      this.activeLastAt = now;
       const sentTarget = clampTarget(rawTarget + this.activeApplied);
-      const appliedOffset = sentTarget - baseTarget;
-      const holdReason = "hold (" + reason + ")";
-      this.activeReason = holdReason;
-      return {
-        rawTarget: baseTarget,
-        appliedOffset,
+      return comp(
+        sentTarget - baseTarget,
         sentTarget,
-        clamped: false,
-        reason: holdReason,
-      };
+        this.activeClamped,
+        "hold (" + reason + ")",
+      );
     };
 
     if (!this.enabled) return failSafe("off");
@@ -511,11 +545,13 @@ export class PowerMatch {
     }
 
     const canSoftHold =
-      this.activeApplied !== 0 && this.activeTarget === baseTarget;
+      this.activeApplied !== 0 && this.heldForTarget === baseTarget;
 
-    if (sample.reason === "write pending" && canSoftHold) {
-      return holdActive("write pending");
-    }
+    // Never step while a write is in flight, whatever the sample state.
+    if (sample.reason === "write pending")
+      return canSoftHold
+        ? holdActive("write pending")
+        : failSafe("write pending");
 
     if (sample.state !== "tracking") {
       let reason = sample.reason || sample.state;
@@ -553,21 +589,18 @@ export class PowerMatch {
     );
     const delta = bound(desired - this.activeApplied, maxStep);
     this.activeApplied = bound(this.activeApplied + delta, cap);
-    this.activeTarget = baseTarget;
+    this.heldForTarget = baseTarget;
+    this.activeClamped = clamped;
+    this.holdSince = null;
     if (now != null) this.activeLastAt = now;
 
     const sentTarget = clampTarget(rawTarget + this.activeApplied);
-    const appliedOffset = sentTarget - baseTarget;
-    const reason = clamped ? "clamped" : "active";
-    this.activeReason = reason;
-
-    return {
-      rawTarget: baseTarget,
-      appliedOffset,
+    return comp(
+      sentTarget - baseTarget,
       sentTarget,
       clamped,
-      reason,
-    };
+      clamped ? "clamped" : "active",
+    );
   }
 }
 
