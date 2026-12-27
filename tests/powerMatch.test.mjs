@@ -751,11 +751,12 @@ test("active ERG offset returns 0 W when off, passive, learning, suspended, stal
   assert.equal(staleRes.reason, "stale");
   assert.equal(staleFixture.pm.activeApplied, 0);
 
-  // Low confidence (extrapolating far from learned target)
+  // Low confidence (extrapolating far from learned target after settling on 240 W)
   const lowConf = rideFixture(0);
   lowConf.pm.setActive(true);
   lowConf.run(60, 150, 140);
-  const farRes = lowConf.pm.getActiveErgOffset(240, 59000);
+  lowConf.run(28, 240, 230); // 12 s transition + 15 s window (count=1, still extrapolating from 150 W)
+  const farRes = lowConf.pm.getActiveErgOffset(240, lowConf.pm.lastSampleAt);
   assert.equal(farRes.appliedOffset, 0);
   assert.equal(farRes.sentTarget, 240);
   assert.equal(farRes.reason, "low conf");
@@ -767,9 +768,10 @@ test("active ERG offset applies positive (real-like) and negative (demo-like) of
   real.pm.setActive(true);
   real.run(60, 200, 190);
   let last;
-  for (let s = 0; s < 15; s++) {
-    last = real.pm.getActiveErgOffset(200, 59000 + s * 1000);
-    real.pm.lastSampleAt = 59000 + s * 1000;
+  for (let s = 0; s < 35; s++) {
+    const t = 59000 + s * 1000;
+    real.pm.lastSampleAt = t;
+    last = real.pm.getActiveErgOffset(200, t);
   }
   assert.equal(last.appliedOffset, 10);
   assert.equal(last.sentTarget, 210);
@@ -780,9 +782,10 @@ test("active ERG offset applies positive (real-like) and negative (demo-like) of
   const demoPm = rideFixture(0);
   demoPm.pm.setActive(true);
   demoPm.run(60, 150, 153);
-  for (let s = 0; s < 5; s++) {
-    last = demoPm.pm.getActiveErgOffset(150, 59000 + s * 1000);
-    demoPm.pm.lastSampleAt = 59000 + s * 1000;
+  for (let s = 0; s < 10; s++) {
+    const t = 59000 + s * 1000;
+    demoPm.pm.lastSampleAt = t;
+    last = demoPm.pm.getActiveErgOffset(150, t);
   }
   assert.equal(last.appliedOffset, -3);
   assert.equal(last.sentTarget, 147);
@@ -792,9 +795,10 @@ test("active ERG offset applies positive (real-like) and negative (demo-like) of
   const frac = rideFixture(0);
   frac.pm.setActive(true);
   frac.run(60, 150, 152.4); // offset = -2.4 W
-  for (let s = 0; s < 5; s++) {
-    last = frac.pm.getActiveErgOffset(150, 59000 + s * 1000);
-    frac.pm.lastSampleAt = 59000 + s * 1000;
+  for (let s = 0; s < 10; s++) {
+    const t = 59000 + s * 1000;
+    frac.pm.lastSampleAt = t;
+    last = frac.pm.getActiveErgOffset(150, t);
   }
   assert.equal(last.sentTarget, 148);
   assert.equal(last.appliedOffset, -2);
@@ -805,27 +809,32 @@ test("active ERG offset hard clamps at ±25 W, caps ±15% on low targets, and sl
   // Hard clamp +25 W at 200 W (raw offset +32 W > 25 W, 15% of 200 = 30 W)
   const high = rideFixture(0);
   high.pm.setActive(true);
-  high.run(60, 200, 165); // offset capped internally at 32 W -> active hard clamp at 25 W
+  high.run(100, 200, 165); // offset capped internally at 32 W, applied saturated at passive 10% (20 W)
 
-  // Verify slew-rate limit on sudden jump: max 1 W/s (and max 2 W per write on large dt)
-  const step1 = high.pm.getActiveErgOffset(200, 59000);
+  // Verify pacing and slew-rate limit: 1 W per minStepIntervalMs (3 s), max 2 W per write on large dt
+  const step1 = high.pm.getActiveErgOffset(200, 99000);
   assert.equal(step1.appliedOffset, 1);
   assert.equal(step1.clamped, true);
   assert.equal(step1.reason, "clamped");
 
-  high.pm.lastSampleAt = 60000;
-  const step2 = high.pm.getActiveErgOffset(200, 60000);
+  // 1 s later (< minStepIntervalMs): holds +1 W while trainer settles
+  high.pm.lastSampleAt = 100000;
+  assert.equal(high.pm.getActiveErgOffset(200, 100000).appliedOffset, 1);
+
+  // 3 s after step1: advances by +1 W
+  high.pm.lastSampleAt = 102000;
+  const step2 = high.pm.getActiveErgOffset(200, 102000);
   assert.equal(step2.appliedOffset, 2);
 
-  // Even if 10s elapsed since last write, a single write is capped at maxSlewPerWrite (2 W)
-  high.pm.lastSampleAt = 70000;
-  const stepJump = high.pm.getActiveErgOffset(200, 70000);
+  // Even if 10 s elapsed since last write, a single write is capped at maxSlewPerWrite (2 W)
+  high.pm.lastSampleAt = 112000;
+  const stepJump = high.pm.getActiveErgOffset(200, 112000);
   assert.equal(stepJump.appliedOffset, 2 + activeSettings.maxSlewPerWrite);
 
   // Converge fully to +25 W hard clamp
   let settled;
-  for (let s = 1; s <= 30; s++) {
-    const t = 70000 + s * 1000;
+  for (let s = 1; s <= 75; s++) {
+    const t = 112000 + s * 1000;
     high.pm.lastSampleAt = t;
     settled = high.pm.getActiveErgOffset(200, t);
   }
@@ -837,9 +846,9 @@ test("active ERG offset hard clamps at ±25 W, caps ±15% on low targets, and sl
   // Hard clamp -25 W at 200 W
   const neg = rideFixture(0);
   neg.pm.setActive(true);
-  neg.run(60, 200, 235);
-  for (let s = 0; s < 30; s++) {
-    const t = 59000 + s * 1000;
+  neg.run(100, 200, 235);
+  for (let s = 0; s < 80; s++) {
+    const t = 99000 + s * 1000;
     neg.pm.lastSampleAt = t;
     settled = neg.pm.getActiveErgOffset(200, t);
   }
@@ -850,9 +859,9 @@ test("active ERG offset hard clamps at ±25 W, caps ±15% on low targets, and sl
   // Relative ±15% cap on low-power recovery interval (100 W -> max ±15 W)
   const low = rideFixture(0);
   low.pm.setActive(true);
-  low.run(60, 100, 84); // 16 W offset > 15% of 100 W (15 W)
-  for (let s = 0; s < 20; s++) {
-    const t = 59000 + s * 1000;
+  low.run(100, 100, 84); // 16 W offset > 15% of 100 W (15 W)
+  for (let s = 0; s < 50; s++) {
+    const t = 99000 + s * 1000;
     low.pm.lastSampleAt = t;
     settled = low.pm.getActiveErgOffset(100, t);
   }
@@ -1107,15 +1116,19 @@ test("async real BLE activeAdjust write pending holds offset without resetting t
 
   // Trigger an activeAdjust write and leave it pending across the next 1 Hz tick
   const prevWrites = writes.length;
-  ride.seconds = 45;
-  now = 646000;
-  Date.now = () => now;
-  const currentCmd = trainer.writeHistory.command;
-  telemetry.power.trainer = [{ t: now, w: currentCmd }];
-  telemetry.power.pedals = [{ t: now, w: currentCmd - 10 }];
-  telemetry.cadence.pedals = { rpm: 90, at: now };
-  recordHistorySample(now);
-  await flush();
+  let pendingSecond = 45;
+  for (; pendingSecond < 52; pendingSecond++) {
+    ride.seconds = pendingSecond;
+    now = 601000 + pendingSecond * 1000;
+    Date.now = () => now;
+    const currentCmd = trainer.writeHistory.command;
+    telemetry.power.trainer = [{ t: now, w: currentCmd }];
+    telemetry.power.pedals = [{ t: now, w: currentCmd - 10 }];
+    telemetry.cadence.pedals = { rpm: 90, at: now };
+    recordHistorySample(now);
+    await flush();
+    if (writes.length > prevWrites) break;
+  }
 
   assert.equal(writes.length, prevWrites + 1);
   assert.equal(trainer.writeHistory.pending, 1);
@@ -1124,9 +1137,10 @@ test("async real BLE activeAdjust write pending holds offset without resetting t
   assert.ok(appliedBeforePending > 0);
 
   // Next tick arrives while BLE write is STILL pending: must hold, not reset
-  ride.seconds = 46;
-  now = 647000;
+  ride.seconds = pendingSecond + 1;
+  now = 601000 + ride.seconds * 1000;
   Date.now = () => now;
+  const currentCmd = trainer.writeHistory.command;
   telemetry.power.trainer = [{ t: now, w: currentCmd }];
   telemetry.power.pedals = [{ t: now, w: currentCmd - 10 }];
   telemetry.cadence.pedals = { rpm: 90, at: now };
@@ -1139,21 +1153,30 @@ test("async real BLE activeAdjust write pending holds offset without resetting t
   assert.equal(pendingRow.matchAppliedOffset, Math.round(appliedBeforePending));
   assert.equal(writes.length, prevWrites + 1); // no duplicate or 0 W write-back
 
-  // Resolve BLE write: next tick resumes tracking and slews forward cleanly
+  // Resolve BLE write: resumes tracking and slews forward once settle interval elapses
   releaseWrite();
   releaseWrite = null;
   await flush();
   assert.equal(trainer.writeHistory.pending, 0);
   assert.equal(trainer.writeHistory.pendingActiveAdjust, false);
 
-  ride.seconds = 47;
-  now = 648000;
-  Date.now = () => now;
-  const nextCmd = trainer.writeHistory.command;
-  telemetry.power.trainer = [{ t: now, w: nextCmd }];
-  telemetry.power.pedals = [{ t: now, w: nextCmd - 10 }];
-  telemetry.cadence.pedals = { rpm: 90, at: now };
-  recordHistorySample(now);
+  for (let s = pendingSecond + 2; s <= pendingSecond + 4; s++) {
+    ride.seconds = s;
+    now = 601000 + s * 1000;
+    Date.now = () => now;
+    const nextCmd = trainer.writeHistory.command;
+    telemetry.power.trainer = [{ t: now, w: nextCmd }];
+    telemetry.power.pedals = [{ t: now, w: nextCmd - 10 }];
+    telemetry.cadence.pedals = { rpm: 90, at: now };
+    recordHistorySample(now);
+    await flush();
+    if (releaseWrite) {
+      const done = releaseWrite;
+      releaseWrite = null;
+      done();
+      await flush();
+    }
+  }
 
   const resumedRow = telemetry.fullRideLog.at(-1);
   assert.equal(resumedRow.matchState, "tracking");
@@ -1166,9 +1189,9 @@ test("transient pedal excursion and unstable window hold activeApplied instead o
   pm.setActive(true);
   run(60, 200, 190);
 
-  // Converge active offset to +10 W (sentTarget = 210 W)
+  // Converge active offset to +10 W (sentTarget = 210 W) at 1 W per minStepIntervalMs
   let t = 59000;
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < 30; i++) {
     t += 1000;
     pm.lastSampleAt = t;
     pm.getActiveErgOffset(200, t);
@@ -1214,7 +1237,7 @@ test("tick gap > maxAge, write failure, and target change still hard-fail active
   const wf = rideFixture(0);
   wf.pm.setActive(true);
   wf.run(60, 200, 190);
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 15; i++) {
     wf.pm.lastSampleAt = 59000 + i * 1000;
     wf.pm.getActiveErgOffset(200, wf.pm.lastSampleAt);
   }
@@ -1230,7 +1253,7 @@ test("tick gap > maxAge, write failure, and target change still hard-fail active
   const stale = rideFixture(0);
   stale.pm.setActive(true);
   stale.run(60, 200, 190);
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 15; i++) {
     stale.pm.lastSampleAt = 59000 + i * 1000;
     stale.pm.getActiveErgOffset(200, stale.pm.lastSampleAt);
   }
@@ -1245,7 +1268,7 @@ test("tick gap > maxAge, write failure, and target change still hard-fail active
   const tc = rideFixture(0);
   tc.pm.setActive(true);
   tc.run(60, 200, 190);
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 15; i++) {
     tc.pm.lastSampleAt = 59000 + i * 1000;
     tc.pm.getActiveErgOffset(200, tc.pm.lastSampleAt);
   }
@@ -1276,21 +1299,26 @@ test("1 W adjacent-command noise reversal and small target shift stay compensate
   assert.equal(revActive.reason, "active");
   assert.equal(revActive.appliedOffset, 1);
 
-  // Small target shift within smallChange (5%) stays locally compensated
+  // Small target shift within smallChange (5%) stays locally compensated after transition
   const small = rideFixture(0);
   small.pm.setActive(true);
   small.run(60, 200, 192); // +8 W offset at 200 W
   const smallDetail = small.pm.estimateDetail(205);
   assert.equal(smallDetail.local, true);
   assert.ok(smallDetail.offset > 0);
+  small.run(28, 205, 197); // settle on 205 W (count=1, still extrapolating from 200 W)
   const smallActive = small.pm.getActiveErgOffset(205, small.pm.lastSampleAt);
   assert.equal(smallActive.reason, "active");
   assert.equal(smallActive.appliedOffset, 1);
 
-  // Far extrapolation remains gated as low conf
-  const farDetail = small.pm.estimateDetail(260);
+  // Far extrapolation remains gated as low conf after settling on 260 W
+  const far = rideFixture(0);
+  far.pm.setActive(true);
+  far.run(60, 200, 192);
+  const farDetail = far.pm.estimateDetail(260);
   assert.equal(farDetail.local, false);
-  const farActive = small.pm.getActiveErgOffset(260, small.pm.lastSampleAt);
+  far.run(28, 260, 252);
+  const farActive = far.pm.getActiveErgOffset(260, far.pm.lastSampleAt);
   assert.equal(farActive.reason, "low conf");
   assert.equal(farActive.appliedOffset, 0);
 });
@@ -1300,11 +1328,9 @@ function convergedActive(n = 10) {
   const fx = rideFixture(0);
   fx.pm.setActive(true);
   fx.run(60, 200, 190);
-  let t = 59000;
-  for (let i = 0; i < n; i++) {
-    t += 1000;
-    fx.pm.lastSampleAt = t;
-    fx.pm.getActiveErgOffset(200, t);
+  for (let i = 0; i < n * 3; i++) {
+    fx.tick(200, 190);
+    fx.pm.getActiveErgOffset(200, fx.pm.lastSampleAt);
   }
   assert.equal(fx.pm.activeApplied, n);
   return fx;
@@ -1334,8 +1360,9 @@ test("stale or frozen sensor data on a live 1 Hz tick hard-fails to 0 W", () => 
   assert.equal(frozen.pm.activeApplied, 0);
 });
 
-test("soft hold longer than maxHoldMs hard-fails to 0 W", () => {
+test("soft hold longer than maxHoldMs decays smoothly to 0 W while preserving learned profile", () => {
   const { pm, tick } = convergedActive();
+  const profileBefore = pm.profile.get(200);
   let start = null;
   let res;
   for (let i = 0; ; i++) {
@@ -1347,10 +1374,24 @@ test("soft hold longer than maxHoldMs hard-fails to 0 W", () => {
     assert.equal(res.appliedOffset, 10);
     assert.ok(i < 100);
   }
+  // Past maxHoldMs: decays smoothly toward 0 W (no cliff drop straight to 0)
+  assert.equal(res.reason, "decay (power outlier)");
+  assert.ok(res.appliedOffset > 0 && res.appliedOffset < 10);
+  let prev = res.appliedOffset;
+  for (let i = 0; i < 40 && res.appliedOffset > 0; i++) {
+    tick(200, 190, { badPacket: true });
+    res = pm.getActiveErgOffset(200, pm.lastSampleAt);
+    assert.ok(
+      prev - res.appliedOffset >= 0 && prev - res.appliedOffset <= activeSettings.maxSlewPerWrite,
+      `expected smooth decay step, got ${prev} -> ${res.appliedOffset}`,
+    );
+    prev = res.appliedOffset;
+  }
   assert.equal(res.reason, "power outlier");
   assert.equal(res.appliedOffset, 0);
   assert.equal(pm.activeApplied, 0);
   assert.equal(pm.holdSince, null);
+  assert.equal(pm.profile.get(200), profileBefore);
   // Once zeroed, further transients do not resurrect a hold.
   tick(200, 190, { badPacket: true });
   assert.equal(pm.getActiveErgOffset(200, pm.lastSampleAt).appliedOffset, 0);
@@ -1740,4 +1781,507 @@ test("workout start auto-enables PowerMatch and active ERG, while pause/resume r
   assert.equal(el.powerMatchActiveToggle.checked, true);
   assert.equal(el.matchDetails.hidden, false);
   assert.equal(diagReadings().Mode, "Active");
+});
+
+test("repeated pedal excursions during steady 142 W riding hold 153 W across transition and refill without resetting to 142 W", () => {
+  const { pm, run, tick } = rideFixture(0);
+  pm.setActive(true);
+
+  // Establish high-confidence profile bracketing target 142 W:
+  // command 142 -> pedal 132, command 153 -> pedal 142 (+11 W offset).
+  run(45, 142, 132, { target: 142 });
+  run(45, 153, 142, { target: 142 });
+  assert.deepEqual(pm.estimateDetail(142), {
+    offset: 11,
+    confidence: "high",
+    local: true,
+  });
+
+  // Converge active offset to +11 W (sentTarget = 153 W) while tracking.
+  for (let i = 0; i < 35; i++) {
+    const row = tick(153, 142, { target: 142 });
+    assert.equal(row.state, "tracking");
+    pm.getActiveErgOffset(142, pm.lastSampleAt);
+  }
+  assert.equal(pm.activeApplied, 11);
+  const countBefore = pm.profile.get(153).count;
+
+  // 27:36: first pedal excursion (rawPedal 129 vs median 142 -> > 7.5% of 153 W).
+  const exc1 = tick(153, 137, { target: 142, rawPedal: 129 });
+  assert.equal(exc1.state, "suspended");
+  assert.equal(exc1.reason, "pedal excursion");
+  let comp = pm.getActiveErgOffset(142, pm.lastSampleAt);
+  assert.equal(comp.sentTarget, 153);
+  assert.equal(comp.appliedOffset, 11);
+  assert.equal(comp.reason, "hold (pedal excursion)");
+
+  // 27:37–27:38: 2 s smoothing transition holds 153 W.
+  for (let s = 0; s < 2; s++) {
+    const row = tick(153, 137, { target: 142, rawPedal: 138 });
+    assert.equal(row.state, "suspended");
+    assert.equal(row.reason, "transition");
+    comp = pm.getActiveErgOffset(142, pm.lastSampleAt);
+    assert.equal(comp.sentTarget, 153);
+    assert.equal(comp.appliedOffset, 11);
+    assert.equal(comp.reason, "hold (transition)");
+  }
+
+  // 27:39–27:53: 15 s of valid steady riding (window refilling, not yet ready).
+  // Active tracking resumes immediately (clearing holdSince) while estimator
+  // updates remain frozen until a full 15 s clean window completes.
+  for (let s = 0; s < 15; s++) {
+    const row = tick(153, 142, { target: 142, rawPedal: 142 });
+    assert.equal(row.state, "tracking");
+    assert.equal(row.learned, false);
+    comp = pm.getActiveErgOffset(142, pm.lastSampleAt);
+    assert.equal(comp.sentTarget, 153);
+    assert.equal(comp.appliedOffset, 11);
+    assert.equal(comp.reason, "active");
+    assert.equal(pm.holdSince, null);
+  }
+  assert.equal(pm.profile.get(153).count, countBefore);
+
+  // 27:54: second pedal excursion (rawPedal 130 vs median 142) right before the
+  // 15 s window completes. Previously, holdSince was still anchored at 27:36
+  // and crossed maxHoldMs (20 s) at 27:56, hard-resetting erg_command_w to 142 W.
+  const exc2 = tick(153, 138, { target: 142, rawPedal: 130 });
+  assert.equal(exc2.state, "suspended");
+  assert.equal(exc2.reason, "pedal excursion");
+  comp = pm.getActiveErgOffset(142, pm.lastSampleAt);
+  assert.equal(comp.sentTarget, 153);
+  assert.equal(comp.appliedOffset, 11);
+  assert.equal(comp.reason, "hold (pedal excursion)");
+
+  // 27:55–27:56: 2 s smoothing transition continues holding 153 W (never 142 W).
+  for (let s = 0; s < 2; s++) {
+    const row = tick(153, 137, { target: 142, rawPedal: 138 });
+    assert.equal(row.state, "suspended");
+    assert.equal(row.reason, "transition");
+    comp = pm.getActiveErgOffset(142, pm.lastSampleAt);
+    assert.equal(comp.sentTarget, 153);
+    assert.equal(comp.appliedOffset, 11);
+    assert.equal(comp.reason, "hold (transition)");
+  }
+
+  // 27:57–28:17: steady riding resumes tracking at 153 W with no drop to 142 W
+  // and no 1 W/s ramp-up; estimator resumes learning once 15 s window refills.
+  let learnedAfter = false;
+  for (let s = 0; s < 21; s++) {
+    const row = tick(153, 142, { target: 142, rawPedal: 142 });
+    assert.equal(row.state, "tracking");
+    if (row.learned) learnedAfter = true;
+    comp = pm.getActiveErgOffset(142, pm.lastSampleAt);
+    assert.equal(comp.sentTarget, 153);
+    assert.equal(comp.appliedOffset, 11);
+    assert.equal(comp.reason, "active");
+  }
+  assert.equal(learnedAfter, true);
+  assert.ok(pm.profile.get(153).count > countBefore);
+
+  // Genuine signal/session fault (zero power) still falls back to raw target 142 W.
+  const zeroRow = tick(153, 94, { target: 142, rawPedal: 0 });
+  assert.equal(zeroRow.state, "suspended");
+  assert.equal(zeroRow.reason, "missing or zero power");
+  const zeroComp = pm.getActiveErgOffset(142, pm.lastSampleAt);
+  assert.equal(zeroComp.sentTarget, 142);
+  assert.equal(zeroComp.appliedOffset, 0);
+  assert.equal(pm.activeApplied, 0);
+  assert.equal(pm.trackingTarget, null);
+});
+
+test("low-confidence active pacing stays bounded around proposed_command_w and paces steps by minStepIntervalMs", () => {
+  const { pm, run, tick } = rideFixture(0);
+  pm.setActive(true);
+  // Learn single point at 142 W -> pedal 133 W (~+9 W offset, confidence = low).
+  // At the first tracking tick, proposed_command_w is 143 W (+1.42 W applied).
+  const firstTrack = run(43, 142, 133, { target: 142 });
+  assert.equal(firstTrack.state, "tracking");
+  assert.equal(firstTrack.confidence, "low");
+  assert.equal(firstTrack.proposed, 143);
+
+  // Over the next 9 s (10:19-10:28 scenario), active offset must NOT race +1 W/s
+  // to 151 W; it must pace at <= 1 W per minStepIntervalMs (3 s) and stay near proposed.
+  const sent = [];
+  for (let s = 0; s < 9; s++) {
+    const comp = pm.getActiveErgOffset(142, pm.lastSampleAt);
+    sent.push(comp.sentTarget);
+    tick(comp.sentTarget, 133 + comp.appliedOffset, {
+      target: 142,
+      activeAdjust: true,
+    });
+  }
+  assert.equal(sent[0], 143);
+  assert.equal(sent[1], 143); // held during 3 s settle interval
+  assert.equal(sent[2], 143);
+  assert.equal(sent[3], 144); // next +1 W after 3 s
+  assert.ok(
+    sent.at(-1) <= 145,
+    `expected paced ramp <= 145 W after 9 s, got ${sent.at(-1)} (${sent.join(",")})`,
+  );
+});
+
+test("symmetric closed-loop pedal trim steps down on overshoot (below proposed) and up on undershoot, holding inside deadband", () => {
+  const { pm, run, tick } = rideFixture(0);
+  pm.setActive(true);
+  // Establish profile: 142 -> 133 (+9 W offset, low conf), then slew smoothly to 151 W.
+  run(60, 142, 133, { target: 142 });
+  let cmd = 142;
+  for (let i = 0; i < 30; i++) {
+    tick(cmd, cmd - 9, { target: 142, activeAdjust: true });
+    const comp = pm.getActiveErgOffset(142, pm.lastSampleAt);
+    cmd = comp.sentTarget;
+  }
+  assert.equal(cmd, 151);
+  assert.equal(pm.activeApplied, 9);
+
+  // Overshoot (10:31-10:38 scenario): erg = 151 W, pedal = 152 W (> 142 + 2 W deadband).
+  // Must trim downward by -1 W every minStepIntervalMs (3 s), even below proposed (151 W).
+  const downSteps = [];
+  for (let s = 0; s < 10; s++) {
+    tick(cmd, 152, { target: 142, activeAdjust: true });
+    const comp = pm.getActiveErgOffset(142, pm.lastSampleAt);
+    downSteps.push(comp.sentTarget);
+    cmd = comp.sentTarget;
+  }
+  assert.ok(
+    downSteps.at(-1) <= 148,
+    `expected symmetric downward trims below 151 W, got ${downSteps.join(",")}`,
+  );
+  // Verify no step exceeded 1 W and steps were spaced by >= 3 s
+  for (let i = 1; i < downSteps.length; i++) {
+    assert.ok(downSteps[i] <= downSteps[i - 1]);
+    assert.ok(downSteps[i - 1] - downSteps[i] <= 1);
+  }
+
+  // Inside deadband (pedal = 143 W vs target 142 W, |err| = 1 <= 2 W): holds steady.
+  const heldCmd = cmd;
+  for (let s = 0; s < 6; s++) {
+    tick(cmd, 143, { target: 142, activeAdjust: true });
+    const comp = pm.getActiveErgOffset(142, pm.lastSampleAt);
+    assert.equal(comp.sentTarget, heldCmd);
+  }
+
+  // Symmetric upward trim: pedal = 136 W (< 142 - 2 W deadband) trims +1 W every 3 s.
+  const upSteps = [];
+  for (let s = 0; s < 7; s++) {
+    tick(cmd, 136, { target: 142, activeAdjust: true });
+    const comp = pm.getActiveErgOffset(142, pm.lastSampleAt);
+    upSteps.push(comp.sentTarget);
+    cmd = comp.sentTarget;
+  }
+  assert.ok(
+    upSteps.at(-1) >= heldCmd + 2,
+    `expected symmetric upward trims from ${heldCmd} W, got ${upSteps.join(",")}`,
+  );
+});
+
+test("workout target changes and ramp starts immediately send raw watts without carrying or soft-holding prior offset", async (t) => {
+  const realDateNow = Date.now;
+  t.after(() => {
+    Date.now = realDateNow;
+    powerMatch.enable(false);
+    devices.trainer.demo = false;
+    devices.pedals.demo = false;
+    devices.trainer.state = "idle";
+    devices.pedals.state = "idle";
+    devices.trainer.control = null;
+    workout.playing = false;
+  });
+
+  async function runScenario(points, baseNow) {
+    const writes = [];
+    trainer.forgetTrainerWrites();
+    powerMatch.reset();
+    powerMatch.enable(true);
+    powerMatch.setActive(true);
+    Object.assign(devices.trainer, {
+      state: "connected",
+      demo: false,
+      control: {
+        properties: { write: true },
+        async writeValueWithResponse(bytes) {
+          writes.push(bytes[1] | (bytes[2] << 8));
+        },
+      },
+    });
+    Object.assign(devices.pedals, { state: "connected", demo: false });
+    Object.assign(workout, {
+      playing: true,
+      lastSent: "",
+      mode: "erg",
+      unit: "watts",
+      duration: 200,
+      points,
+    });
+    telemetry.cadence.trainer = null;
+    telemetry.fullRideLog = [];
+
+    for (let s = 0; s <= 105; s++) {
+      workout.elapsed = ride.seconds = s;
+      const now = baseNow + s * 1000;
+      Date.now = () => now;
+      applyWorkoutTarget();
+      const cmd = trainer.writeHistory.command ?? ride.target.value;
+      telemetry.power.trainer = [{ t: now, w: cmd }];
+      telemetry.power.pedals = [{ t: now, w: cmd - 11 }];
+      telemetry.cadence.pedals = { rpm: 90, at: now };
+      recordHistorySample(now);
+      await flush();
+    }
+    return { writes, rows: telemetry.fullRideLog };
+  }
+
+  // Step change 142 -> 129 W (129 W is inside local extrapolation band of 142 -> 131)
+  const step = await runScenario(
+    [
+      { t: 0, v: 142 },
+      { t: 100, v: 142 },
+      { t: 100, v: 129 },
+      { t: 200, v: 129 },
+    ],
+    800000,
+  );
+  assert.equal(step.rows[99].matchSentTarget, 153);
+  assert.equal(step.rows[99].matchAppliedOffset, 11);
+  // At t=100, applyWorkoutTarget runs before recordHistorySample: must send raw 129 W
+  assert.equal(step.writes.at(-1), 129);
+  assert.ok(!step.writes.includes(140), `unexpected carried offset write: ${step.writes}`);
+  for (let s = 100; s <= 105; s++) {
+    assert.equal(step.rows[s].matchSentTarget, 129);
+    assert.equal(step.rows[s].matchAppliedOffset, 0);
+    assert.ok(!step.rows[s].matchActiveReason.startsWith("hold"));
+  }
+
+  // Cooldown ramp start 142 -> 129..99 W
+  const ramp = await runScenario(
+    [
+      { t: 0, v: 142 },
+      { t: 100, v: 142 },
+      { t: 100, v: 129 },
+      { t: 200, v: 99 },
+    ],
+    1200000,
+  );
+  assert.equal(ramp.rows[99].matchSentTarget, 153);
+  assert.ok(!ramp.writes.includes(140), `unexpected offset write on ramp start: ${ramp.writes}`);
+  assert.equal(ramp.rows[100].matchSentTarget, 129);
+  assert.equal(ramp.rows[100].matchAppliedOffset, 0);
+  assert.equal(ramp.rows[101].matchSentTarget, 129);
+  assert.equal(ramp.rows[101].matchActiveReason, "ramp");
+});
+
+test("learn() preserves activeTrim on count === 1 and absorbs only partial EMA feedforward shifts", () => {
+  const { pm, run, tick } = rideFixture(0);
+  pm.setActive(true);
+  // Establish 142 -> 133 (+9 W offset), then slew to 151 W.
+  run(45, 142, 133, { target: 142 });
+  let cmd = 142;
+  for (let i = 0; i < 30; i++) {
+    tick(cmd, cmd - 9, { target: 142, activeAdjust: true });
+    cmd = pm.getActiveErgOffset(142, pm.lastSampleAt).sentTarget;
+  }
+  assert.equal(cmd, 151);
+
+  // Plant bias shifts to +5 W (so at 151 W, pedals read 146 W). Trim steps down to 149 W
+  // (pedal = 144 W, inside ±2 W deadband).
+  for (let i = 0; i < 6; i++) {
+    tick(cmd, cmd - 5, { target: 142, activeAdjust: true });
+    cmd = pm.getActiveErgOffset(142, pm.lastSampleAt).sentTarget;
+  }
+  assert.equal(cmd, 149);
+  assert.equal(pm.activeTrim, -2);
+
+  // Ride steady at 149 W until first learn() fires (count === 1, still unsupported).
+  // activeTrim must NOT be zeroed and cmd must NOT snap back to 151 W.
+  let firstLearned = false;
+  for (let i = 0; i < 20; i++) {
+    const row = tick(cmd, cmd - 5, { target: 142, activeAdjust: true });
+    const comp = pm.getActiveErgOffset(142, pm.lastSampleAt);
+    assert.equal(comp.sentTarget, 149, `unexpected snap-back at i=${i}: ${comp.sentTarget}`);
+    if (row.learned) {
+      firstLearned = true;
+      assert.equal(pm.profile.get(149).count, 1);
+      assert.equal(pm.activeTrim, -2);
+      break;
+    }
+  }
+  assert.equal(firstLearned, true);
+
+  // Simulate a partial EMA shift on a supported point (feedforward moves 9 -> 8, delta -1):
+  // activeTrim shrinks from -2 to -1 so desired remains 7 (149 W) with zero bump.
+  pm.profile.get(142).offset = 8;
+  const partialComp = pm.getActiveErgOffset(142, pm.lastSampleAt);
+  assert.equal(partialComp.sentTarget, 149);
+  assert.equal(pm.activeTrim, -1);
+
+  // Once 149 W reaches count === 2 and feedforward absorbs the remaining error,
+  // activeTrim smoothly reaches 0 without overshooting.
+  pm.learn({ command: 149, time: pm.lastSampleAt + 15000 }, { pedal: 144, trainer: 149, cv: 0 });
+  assert.equal(pm.profile.get(149).count, 2);
+  const absorbedComp = pm.getActiveErgOffset(142, pm.lastSampleAt);
+  assert.equal(pm.activeTrim, 0);
+  assert.ok(absorbedComp.sentTarget <= 149);
+});
+
+test("low-confidence propEnvelope blocks same-sign activeTrim windup while allowing opposing downward trim", () => {
+  const { pm, run, tick } = rideFixture(0);
+  pm.setActive(true);
+  // Learn 100 -> 88 (+12 W offset, low conf). Passive 1%/4 s (0.25 W/s) is slower than 1 W/3 s.
+  run(42, 100, 88, { target: 100 });
+
+  let cmd = 100;
+  for (let i = 0; i < 36; i++) {
+    const row = tick(cmd, cmd - 12, { target: 100, activeAdjust: true });
+    const comp = pm.getActiveErgOffset(100, pm.lastSampleAt);
+    if (row.confidence === "low" && pm.applied < 10 - 1e-9) {
+      assert.equal(pm.activeTrim, 0, `activeTrim should not push past propEnvelope at i=${i}`);
+      assert.ok(
+        pm.activeApplied <= Math.abs(pm.applied) + 2 + 1e-9,
+        `activeApplied ${pm.activeApplied} outran propEnvelope at i=${i}`,
+      );
+    }
+    cmd = comp.sentTarget;
+  }
+
+  // Once pedals hit 100 W (zero error) and passive applied saturates at 10 W (releasing
+  // propEnvelope to full +12 W), sentTarget must converge to 112 W with zero double-count overshoot.
+  for (let i = 0; i < 20; i++) {
+    tick(cmd, 100, { target: 100, activeAdjust: true });
+    cmd = pm.getActiveErgOffset(100, pm.lastSampleAt).sentTarget;
+  }
+  assert.equal(cmd, 112);
+  assert.equal(pm.activeTrim, 0);
+
+  // Opposing downward trim on overshoot still works while envelopeCapped is true.
+  const opp = rideFixture(0);
+  opp.pm.setActive(true);
+  opp.run(42, 100, 88, { target: 100 });
+  let oppCmd = 100;
+  for (let i = 0; i < 9; i++) {
+    opp.tick(oppCmd, oppCmd - 12, { target: 100, activeAdjust: true });
+    oppCmd = opp.pm.getActiveErgOffset(100, opp.pm.lastSampleAt).sentTarget;
+  }
+  assert.ok(oppCmd >= 103);
+  assert.ok(opp.pm.applied < 10 - 1e-9);
+  // Sudden pedal overshoot (106 W > 100 + 2 W deadband) while still envelopeCapped: must trim down.
+  const beforeOvershoot = oppCmd;
+  for (let i = 0; i < 4; i++) {
+    opp.tick(oppCmd, 106, { target: 100, activeAdjust: true });
+    oppCmd = opp.pm.getActiveErgOffset(100, opp.pm.lastSampleAt).sentTarget;
+  }
+  assert.ok(oppCmd < beforeOvershoot, `expected opposing downward trim from ${beforeOvershoot}, got ${oppCmd}`);
+  assert.ok(opp.pm.activeTrim < 0);
+});
+
+test("hard sensor faults preempt write pending, and holdActive(write pending) never decays activeApplied", () => {
+  // 1. Hard sensor/session faults during write pending fail safe immediately to 0 W.
+  const hardCases = [
+    ["missing or zero power", { rawPedal: 0 }, "missing or zero power"],
+    ["stale data", { pedalAge: 5000 }, "stale"],
+    ["cadence", { cadence: 0 }, "cadence"],
+    ["sampling gap", {}, "sampling gap", 5000],
+  ];
+  for (const [label, extra, expectedActiveReason, dt = 1000] of hardCases) {
+    const fx = convergedActive(6);
+    if (dt !== 1000) {
+      // Advance next tick's gap beyond maxGap while fault is write pending.
+      fx.tick(200, 190, {}, dt);
+    }
+    const row = fx.tick(200, 190, {
+      fault: "write pending",
+      activeAdjust: true,
+      ...extra,
+    });
+    assert.equal(row.reason, label);
+    const comp = fx.pm.getActiveErgOffset(200, fx.pm.lastSampleAt);
+    assert.equal(comp.appliedOffset, 0, label);
+    assert.equal(comp.sentTarget, 200, label);
+    assert.equal(comp.reason, expectedActiveReason, label);
+    assert.equal(fx.pm.activeApplied, 0, label);
+  }
+
+  // Frozen timestamp across a write pending tick is not masked either.
+  const frozen = convergedActive(6);
+  frozen.tick(200, 190, { pedalAge: 100 }, 500);
+  frozen.tick(200, 190, { pedalAge: 600, fault: "write pending", activeAdjust: true }, 500);
+  const frozenRow = frozen.tick(
+    200,
+    190,
+    { pedalAge: 1100, fault: "write pending", activeAdjust: true },
+    500,
+  );
+  assert.equal(frozenRow.reason, "frozen timestamp");
+  const frozenComp = frozen.pm.getActiveErgOffset(200, frozen.pm.lastSampleAt);
+  assert.equal(frozenComp.appliedOffset, 0);
+  assert.equal(frozenComp.reason, "stale");
+
+  // 2. Past maxHoldMs, a pending BLE write must hold without stepping/decaying activeApplied.
+  const holdFx = convergedActive(10);
+  const lastStepBefore = holdFx.pm.activeLastStepAt;
+  for (let i = 0; i < 21; i++) {
+    holdFx.tick(200, 190, { badPacket: true });
+    holdFx.pm.getActiveErgOffset(200, holdFx.pm.lastSampleAt);
+  }
+  assert.equal(holdFx.pm.activeApplied, 10);
+  assert.ok(holdFx.pm.lastSampleAt - holdFx.pm.holdSince >= activeSettings.maxHoldMs);
+
+  // Next tick crosses maxHoldMs while a BLE write is in flight: must hold at 10 W, no decay.
+  holdFx.tick(200, 190, { fault: "write pending", activeAdjust: true });
+  const pendingComp = holdFx.pm.getActiveErgOffset(200, holdFx.pm.lastSampleAt);
+  assert.equal(pendingComp.reason, "hold (write pending)");
+  assert.equal(pendingComp.appliedOffset, 10);
+  assert.equal(holdFx.pm.activeApplied, 10);
+  assert.equal(holdFx.pm.activeLastStepAt, lastStepBefore);
+});
+
+test("forgetTrainerWrites resets the BLE write chain after a hung write so reconnects are not deadlocked", async (t) => {
+  t.after(() => {
+    trainer.forgetTrainerWrites();
+    devices.trainer.state = "idle";
+    devices.trainer.demo = false;
+    devices.trainer.control = null;
+  });
+
+  trainer.forgetTrainerWrites();
+  powerMatch.enable(false);
+
+  // Connection A: writeValueWithResponse hangs forever (never resolves or rejects).
+  let settleHungWrite = null;
+  Object.assign(devices.trainer, {
+    state: "connected",
+    demo: false,
+    control: {
+      properties: { write: true },
+      writeValueWithResponse() {
+        return new Promise((resolve) => {
+          settleHungWrite = resolve;
+        });
+      },
+    },
+  });
+  trainer.sendTrainerCommand(trainer.commands.erg(200), "ERG 200 W");
+  await flush();
+  assert.equal(trainer.writeHistory.pending, 1);
+  assert.equal(trainer.writeHistory.command, null);
+
+  // Disconnect & reconnect: forgetTrainerWrites resets writeChain so Connection B writes succeed.
+  trainer.forgetTrainerWrites();
+  const reconnectedWrites = [];
+  devices.trainer.control = {
+    properties: { write: true },
+    async writeValueWithResponse(bytes) {
+      reconnectedWrites.push([...bytes]);
+    },
+  };
+  trainer.sendTrainerCommand(trainer.commands.erg(180), "ERG 180 W");
+  await flush();
+  assert.deepEqual(reconnectedWrites, [[0x42, 180, 0]]);
+  assert.equal(trainer.writeHistory.command, 180);
+  assert.equal(trainer.writeHistory.pending, 0);
+
+  // Even if Connection A's old hung promise settles later, Connection B's state stays intact.
+  settleHungWrite();
+  await flush();
+  assert.equal(trainer.writeHistory.command, 180);
+  assert.equal(trainer.writeHistory.pending, 0);
 });
