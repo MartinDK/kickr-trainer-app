@@ -35,12 +35,15 @@ export const settings = Object.freeze({
 export const activeSettings = Object.freeze({
   maxOffsetW: 25,
   maxOffsetPct: 0.15,
-  maxSlewWPerSec: 1,
+  maxSlewWPerSec: 1 / 3,
   maxSlewPerWrite: 2,
+  // Minimum settle interval between active ERG steps so the trainer can respond.
+  minStepIntervalMs: 3000,
   minTargetW: 0,
   maxTargetW: 2000,
-  // Longest continuous soft hold. Must exceed smoothing + window (18 s), the
-  // minimum time for a clean recovery from a single transient to resume tracking.
+  // Longest continuous soft hold during unbroken transient disturbances.
+  // Exceeds smoothing (3 s) and the 18 s smoothing + window span while still
+  // failing safe if a disturbance persists continuously.
   maxHoldMs: 20000,
 });
 const p = settings;
@@ -108,7 +111,10 @@ export class PowerMatch {
 
   resetActive() {
     this.activeApplied = 0;
+    this.activeTrim = 0;
+    this.lastFeedforward = null;
     this.activeLastAt = null;
+    this.activeLastStepAt = null;
     this.heldForTarget = null;
     this.activeClamped = false;
     this.holdSince = null;
@@ -270,8 +276,9 @@ export class PowerMatch {
   }
 
   invalid(s) {
-    if (s.fault) return s.fault;
-    if (!positive(s.command)) return "no ERG write";
+    if (s.fault && s.fault !== "write pending") return s.fault;
+    if (!positive(s.command) && s.fault !== "write pending")
+      return "no ERG write";
     if (![s.pedal, s.trainer, s.rawPedal, s.rawTrainer].every(positive))
       return "missing or zero power";
     if (
@@ -293,8 +300,10 @@ export class PowerMatch {
         if (this.frozen[key] >= 2) frozen = true;
       }
       if (frozen) return "frozen timestamp";
-      if (last.cadence - s.cadence >= p.cadenceDrop) return "cadence drop";
     }
+    if (s.fault === "write pending") return "write pending";
+    if (last && last.cadence - s.cadence >= p.cadenceDrop)
+      return "cadence drop";
     if (
       s.badPacket ||
       [s.pedal, s.trainer, s.rawPedal, s.rawTrainer].some(
@@ -374,7 +383,7 @@ export class PowerMatch {
     }
     const isActiveStep =
       ownActiveWrite &&
-      !problem &&
+      (!problem || TRANSIENT_HOLD_REASONS.has(problem)) &&
       last.command != null &&
       Math.abs(command - last.command) <= activeSettings.maxSlewPerWrite;
     if (
@@ -425,7 +434,7 @@ export class PowerMatch {
     if (reason) {
       this.samples = [];
       this.nextStep = Infinity;
-      this.trackingTarget = null;
+      if (!TRANSIENT_HOLD_REASONS.has(reason)) this.trackingTarget = null;
       if (problem)
         this.holdUntil = Math.max(this.holdUntil, time + p.smoothing);
     }
@@ -433,7 +442,12 @@ export class PowerMatch {
       this.samples.length && time - this.samples[0].time >= p.window;
     const { offset, confidence } = this.estimate(target);
     const cap = target * p.limit;
-    if (ready && offset != null) {
+    const tracking =
+      !reason &&
+      offset != null &&
+      (ready || (this.active && this.trackingTarget === target));
+    if (tracking) this.trackingTarget = target;
+    if ((ready || tracking) && offset != null) {
       if (this.nextStep === Infinity) this.nextStep = time;
       if (time >= this.nextStep) {
         const error = offset - this.applied;
@@ -458,11 +472,6 @@ export class PowerMatch {
       offset != null &&
       Math.abs(offset) >= cap &&
       proposed === (offset > 0 ? upper : lower);
-    const tracking =
-      !reason &&
-      offset != null &&
-      (ready || (this.active && this.trackingTarget === target));
-    if (tracking) this.trackingTarget = target;
     const out = {
       ...base,
       state: reason ? "suspended" : tracking ? "tracking" : "learning",
@@ -507,18 +516,47 @@ export class PowerMatch {
     };
     const failSafe = (reason) => {
       this.activeApplied = 0;
+      this.activeTrim = 0;
+      this.lastFeedforward = null;
       this.activeLastAt = null;
+      this.activeLastStepAt = null;
       this.heldForTarget = null;
       this.activeClamped = false;
       this.holdSince = null;
+      this.trackingTarget = null;
       return comp(0, baseTarget, false, reason);
     };
-    const holdActive = (reason) => {
+    const holdActive = (reason, { canDecay = true } = {}) => {
       // An unbounded hold could keep an outdated offset forever.
       if (now == null) return failSafe(reason);
       this.holdSince ??= now;
-      if (now - this.holdSince > activeSettings.maxHoldMs)
-        return failSafe(reason);
+      if (canDecay && now - this.holdSince > activeSettings.maxHoldMs) {
+        // Decay applied offset smoothly toward 0 instead of dropping on a cliff.
+        if (
+          this.activeLastStepAt == null ||
+          now - this.activeLastStepAt >= activeSettings.minStepIntervalMs
+        ) {
+          const dtSec =
+            this.activeLastStepAt == null
+              ? activeSettings.minStepIntervalMs / 1000
+              : Math.max(0, (now - this.activeLastStepAt) / 1000);
+          const maxStep = Math.min(
+            activeSettings.maxSlewPerWrite,
+            dtSec * activeSettings.maxSlewWPerSec,
+          );
+          this.activeApplied += bound(-this.activeApplied, maxStep);
+          this.activeLastStepAt = now;
+          if (Math.abs(this.activeApplied) < 1e-9) return failSafe(reason);
+        }
+        this.activeLastAt = now;
+        const sentTarget = clampTarget(rawTarget + this.activeApplied);
+        return comp(
+          sentTarget - baseTarget,
+          sentTarget,
+          false,
+          "decay (" + reason + ")",
+        );
+      }
       this.activeLastAt = now;
       const sentTarget = clampTarget(rawTarget + this.activeApplied);
       return comp(
@@ -550,7 +588,7 @@ export class PowerMatch {
     // Never step while a write is in flight, whatever the sample state.
     if (sample.reason === "write pending")
       return canSoftHold
-        ? holdActive("write pending")
+        ? holdActive("write pending", { canDecay: false })
         : failSafe("write pending");
 
     if (sample.state !== "tracking") {
@@ -561,6 +599,13 @@ export class PowerMatch {
         return holdActive(reason);
       }
       return failSafe(reason);
+    }
+
+    if (
+      this.previous?.target != null &&
+      clampTarget(this.previous.target) !== baseTarget
+    ) {
+      return failSafe("transition");
     }
 
     const { offset, confidence, local } = this.estimateDetail(rawTarget);
@@ -576,23 +621,85 @@ export class PowerMatch {
       activeSettings.maxOffsetW,
       rawTarget * activeSettings.maxOffsetPct,
     );
-    const clamped = Math.abs(offset) > cap;
-    const desired = bound(offset, cap);
+    const deadband = Math.max(p.deadbandW, rawTarget * p.deadband);
+    if (this.heldForTarget !== baseTarget) {
+      this.activeTrim = 0;
+      this.lastFeedforward = null;
+    }
+    // Keep low-confidence feedforward bounded by the smoothed proposal while
+    // it is still ramping (unless saturated at passive p.limit), so active
+    // tracking does not outrun proposed_command_w before confidence rises.
+    const passiveCap = rawTarget * p.limit;
+    const propEnvelope = Math.abs(this.applied) + deadband;
+    const envelopeCapped =
+      confidence === "low" &&
+      this.previous?.target === baseTarget &&
+      Math.abs(this.applied) < passiveCap - 1e-9 &&
+      propEnvelope < Math.abs(offset);
+    const feedforward = envelopeCapped ? bound(offset, propEnvelope) : offset;
+    if (this.lastFeedforward != null && this.activeTrim !== 0) {
+      const ffDelta = feedforward - this.lastFeedforward;
+      if (ffDelta !== 0) {
+        const nextTrim = this.activeTrim - ffDelta;
+        // Absorb only the error that feedforward actually moved to cover;
+        // never reverse or enlarge activeTrim on a feedforward change.
+        this.activeTrim =
+          Math.sign(nextTrim) === Math.sign(this.activeTrim)
+            ? Math.sign(this.activeTrim) *
+              Math.min(Math.abs(this.activeTrim), Math.abs(nextTrim))
+            : 0;
+      }
+    }
+    this.lastFeedforward = feedforward;
+    const clamped = Math.abs(feedforward + this.activeTrim) > cap;
 
-    const dtSec =
-      this.activeLastAt == null || now == null
-        ? 1
-        : Math.max(0, (now - this.activeLastAt) / 1000);
-    const maxStep = Math.min(
-      activeSettings.maxSlewPerWrite,
-      dtSec * activeSettings.maxSlewWPerSec,
-    );
-    const delta = bound(desired - this.activeApplied, maxStep);
-    this.activeApplied = bound(this.activeApplied + delta, cap);
     this.heldForTarget = baseTarget;
     this.activeClamped = clamped;
     this.holdSince = null;
     if (now != null) this.activeLastAt = now;
+
+    const settled =
+      this.activeLastStepAt == null ||
+      now == null ||
+      now - this.activeLastStepAt >= activeSettings.minStepIntervalMs;
+
+    if (settled) {
+      const currentSent = clampTarget(rawTarget + this.activeApplied);
+      const livePedal =
+        this.previous?.target === baseTarget &&
+        this.previous?.command === currentSent &&
+        positive(this.previous?.pedal)
+          ? this.previous.pedal
+          : null;
+      const liveError = livePedal == null ? null : rawTarget - livePedal;
+      let desired = bound(feedforward + this.activeTrim, cap);
+      if (liveError != null && Math.abs(liveError) > deadband) {
+        const dir = Math.sign(liveError);
+        const allowTrim = !envelopeCapped || dir !== Math.sign(offset);
+        if (
+          allowTrim &&
+          (Math.sign(desired - this.activeApplied) !== dir ||
+            Math.abs(desired - this.activeApplied) < 1)
+        ) {
+          const nextDesired = bound(this.activeApplied + dir, cap);
+          this.activeTrim = nextDesired - feedforward;
+          desired = nextDesired;
+        }
+      }
+      const dtSec =
+        this.activeLastStepAt == null || now == null
+          ? activeSettings.minStepIntervalMs / 1000
+          : Math.max(0, (now - this.activeLastStepAt) / 1000);
+      const maxStep = Math.min(
+        activeSettings.maxSlewPerWrite,
+        dtSec * activeSettings.maxSlewWPerSec,
+      );
+      const delta = bound(desired - this.activeApplied, maxStep);
+      if (delta !== 0) {
+        this.activeApplied = bound(this.activeApplied + delta, cap);
+        if (now != null) this.activeLastStepAt = now;
+      }
+    }
 
     const sentTarget = clampTarget(rawTarget + this.activeApplied);
     return comp(

@@ -91,6 +91,7 @@ function settlePending(history, active) {
 
 export function forgetTrainerWrites() {
   writeHistory = emptyHistory();
+  writeChain = Promise.resolve();
 }
 
 export function noteRejection() {
@@ -212,17 +213,19 @@ export function sendTrainerCommand(bytes, summary, options = {}) {
         history.activeAdjust = Boolean(options.activeAdjust);
         history.fault = null;
       }
-      setSendStatus("On trainer: " + txSummary, "ok");
+      if (history === writeHistory) setSendStatus("On trainer: " + txSummary, "ok");
     },
     (err) => {
       settlePending(history, activeWrite);
       history.fault = "write failed";
       history.revision++;
-      log("Write failed: " + err.message, "error");
-      setSendStatus(
-        "The trainer did not accept " + txSummary + ". See the Bluetooth log.",
-        "warn",
-      );
+      if (history === writeHistory) {
+        log("Write failed: " + err.message, "error");
+        setSendStatus(
+          "The trainer did not accept " + txSummary + ". See the Bluetooth log.",
+          "warn",
+        );
+      }
     },
   );
   return true;
